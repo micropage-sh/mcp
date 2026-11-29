@@ -70,7 +70,7 @@ interface Backend {
   /** Called on each builds status poll (select of the poll columns), to advance a deploy. */
   onStatusPoll?: (b: Backend, pollIndex: number) => void;
   statusPolls: number;
-  parse: (call: RecordedCall) => { status?: number; body: unknown };
+  parse: (call: RecordedCall) => { status?: number; body: unknown; headers?: Record<string, string> };
   check: (call: RecordedCall) => { status?: number; body: unknown };
   deleteStatus?: number;
   /** Runs before each PATCH of builds is applied, to simulate another writer. */
@@ -586,8 +586,20 @@ describe("save_page", () => {
     expect(res.structuredContent).toMatchObject({ action: "created_draft", build: { id: 100, number: 1 }, previous_active_build_id: null });
   });
 
+  it("words a rate-limited parse as a wait, not a markup problem, and still names the empty draft", async () => {
+    const b = backend({
+      parse: () => ({ status: 429, body: { error: "Too many requests. Try again in 30 seconds." }, headers: { "Retry-After": "30" } }),
+    });
+    const c = await connect(serve(b));
+    const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/rate limiting this account \(HTTP 429\)\. Retry after 30 seconds; the markup is not the problem\./);
+    expect(text(res)).not.toMatch(/get_markup_reference/);
+    expect(text(res)).toMatch(/Draft v5 \(id:100\).*not made active/);
+  });
+
   it("leaves the active build alone and names the empty draft when parsing a new draft fails", async () => {
-    const b = backend({ parse: () => ({ status: 502, body: { error: "bad gateway" } }) });
+    const b = backend({ parse: () => ({ status: 422, body: { error: "Too many forms on this page. The limit is 20 per page." } }) });
     const fake = serve(b);
     const c = await connect(fake);
     const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });

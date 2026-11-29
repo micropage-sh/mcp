@@ -20,6 +20,8 @@ export interface MicropageErrorOptions {
   status?: number;
   data?: unknown;
   cause?: unknown;
+  /** From a 429's Retry-After header, in whole seconds. */
+  retryAfterSeconds?: number;
 }
 
 /**
@@ -31,6 +33,7 @@ export class MicropageError extends Error {
   readonly code: MicropageErrorCode;
   readonly status: number | undefined;
   readonly data: unknown;
+  readonly retryAfterSeconds: number | undefined;
 
   constructor(code: MicropageErrorCode, message: string, options: MicropageErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -38,6 +41,7 @@ export class MicropageError extends Error {
     this.code = code;
     this.status = options.status;
     this.data = options.data;
+    this.retryAfterSeconds = options.retryAfterSeconds;
   }
 }
 

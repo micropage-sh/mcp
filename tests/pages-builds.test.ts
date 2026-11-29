@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import { parseBuildRef } from "../src/client/builds.js";
 import { formatDeployEvent, pollDeployStatus, type Clock } from "../src/client/deploy-events.js";
+import { MicropageError } from "../src/client/errors.js";
 import {
   MAX_SOURCE_BYTES,
+  checkPageSource,
   collectParseIssues,
   concatPages,
   concatPagesWithMap,
@@ -203,6 +205,94 @@ describe("parsePageSource", () => {
     const http = makeHttp(fake);
     expect(await parsePageSource(http, config, { text: "x", projectId: 7, buildId: null })).toEqual({ json: { site: {}, pages: [] }, diagnostics: null });
     expect(await parsePageSource(http, config, { text: "x", projectId: 7, buildId: null })).toEqual({ json: { site: {}, pages: [] }, diagnostics: null });
+  });
+});
+
+describe("compiler failures", () => {
+  const config = { buildCompilerUrl: "https://bc.test" };
+  const html = "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body><center><h1>413 Request Entity Too Large</h1></center></body>\r\n</html>";
+
+  const fail = async (
+    call: "parse" | "check",
+    response: { status: number; body?: unknown; headers?: Record<string, string> },
+  ): Promise<MicropageError> => {
+    const http = makeHttp(createFakeFetch(response));
+    const err = await (call === "parse"
+      ? parsePageSource(http, config, { text: "x", projectId: 7, buildId: null })
+      : checkPageSource(http, config, { text: "x", projectId: 7 })
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MicropageError);
+    return err as MicropageError;
+  };
+
+  for (const call of ["parse", "check"] as const) {
+    const code = call === "parse" ? "PARSE_FAILED" : "CHECK_FAILED";
+
+    it(`${call}: 429 says rate limited with the Retry-After wait and no markup advice`, async () => {
+      const err = await fail(call, {
+        status: 429,
+        body: { error: "Too many requests. Try again in 12 seconds." },
+        headers: { "Retry-After": "12" },
+      });
+      expect(err.code).toBe(code);
+      expect(err.status).toBe(429);
+      expect(err.retryAfterSeconds).toBe(12);
+      expect(err.message).toBe(
+        "The build compiler is rate limiting this account (HTTP 429). Retry after 12 seconds; the markup is not the problem. Nothing was saved.",
+      );
+    });
+
+    it(`${call}: 429 without Retry-After still says to wait and retry`, async () => {
+      const err = await fail(call, { status: 429, body: { error: "Too many requests." } });
+      expect(err.retryAfterSeconds).toBeUndefined();
+      expect(err.message).toMatch(/rate limiting this account \(HTTP 429\)\. Wait a minute, then retry;/);
+      expect(err.message).not.toMatch(/get_markup_reference/);
+    });
+
+    it(`${call}: 503 (JSON or proxy HTML) says temporarily unavailable, retry, no markup advice`, async () => {
+      for (const response of [
+        { status: 503, body: { error: "Could not build the page right now. Try again." } },
+        { status: 502, body: "<html><body>502 Bad Gateway</body></html>", headers: { "content-type": "text/html" } },
+      ]) {
+        const err = await fail(call, response);
+        expect(err.code).toBe(code);
+        expect(err.message).toBe(
+          `The build compiler is temporarily unavailable (HTTP ${response.status}). Retry shortly; the markup is not the problem. Nothing was saved.`,
+        );
+      }
+    });
+
+    it(`${call}: 413 shows the compiler's sentence and says to shorten, not to check the markup`, async () => {
+      const err = await fail(call, { status: 413, body: { error: "This page is too large. The limit is 512 KB." } });
+      expect(err.code).toBe(code);
+      expect(err.message).toBe(
+        "The build compiler refused the source as too large: POST /parse failed (HTTP 413): This page is too large. The limit is 512 KB. The limit applies to all pages merged together; shorten the pages. Nothing was saved.".replace(
+          "/parse",
+          `/${call}`,
+        ),
+      );
+    });
+
+    it(`${call}: an nginx HTML 413 is not dumped into the message`, async () => {
+      const err = await fail(call, { status: 413, body: html, headers: { "content-type": "text/html" } });
+      expect(err.message).not.toMatch(/<|html|center/i);
+      expect(err.message).toMatch(/too large: POST \/\w+ failed \(HTTP 413\): HTTP 413\. The limit applies/);
+    });
+  }
+
+  it("parse: a 422 limit or markup failure keeps the markup advice", async () => {
+    const err = await fail("parse", { status: 422, body: { error: "Too many forms on this page. The limit is 20 per page." } });
+    expect(err.code).toBe("PARSE_FAILED");
+    expect(err.message).toBe(
+      "The build compiler could not parse the source: POST /parse failed (HTTP 422): Too many forms on this page. The limit is 20 per page. Check the markup against get_markup_reference. Nothing was saved.",
+    );
+  });
+
+  it("check: a 422 shows the compiler's sentence", async () => {
+    const err = await fail("check", { status: 422, body: { error: "Too many images on this site. The limit is 500." } });
+    expect(err.message).toBe(
+      "The build compiler could not check the source: POST /check failed (HTTP 422): Too many images on this site. The limit is 500. Nothing was saved.",
+    );
   });
 });
 

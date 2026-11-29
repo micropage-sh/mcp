@@ -246,13 +246,33 @@ function httpError(
   }
   const detail =
     (data && typeof data === "object" && (pick(data, "message") ?? pick(data, "error"))) ||
-    (typeof data === "string" && data.length < 500 ? data : null) ||
+    (typeof data === "string" && data.length < 500 && !isHtml(res, data) ? data : null) ||
     res.statusText ||
     `HTTP ${res.status}`;
+  const retryAfterSeconds = res.status === 429 ? parseRetryAfter(res.headers.get("retry-after")) : undefined;
   return new MicropageError("HTTP", `${describe(method, url)} failed (HTTP ${res.status}): ${detail}`, {
     status: res.status,
     data,
+    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
   });
+}
+
+// A proxy in front of a service (nginx's own 413 or 502 page) answers in HTML,
+// which is markup noise to the model rather than a reason.
+function isHtml(res: Response, text: string): boolean {
+  return /text\/html/i.test(res.headers.get("content-type") ?? "") || /^\s*</.test(text);
+}
+
+/** Retry-After as delta-seconds or an HTTP date; undefined when absent or unreadable. */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  // Date.parse reads bare numbers like "-5" as years; an HTTP date always names its day.
+  if (!/[a-z]/i.test(raw)) return undefined;
+  const at = Date.parse(raw);
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(0, Math.ceil((at - now) / 1000));
 }
 
 function pick(obj: object, key: string): string | undefined {

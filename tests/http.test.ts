@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MicropageError, planRequiredError } from "../src/client/errors.js";
-import { Http, eq, inList } from "../src/client/http.js";
+import { Http, eq, inList, parseRetryAfter } from "../src/client/http.js";
 import { publishPost } from "../src/client/posts.js";
 import { REMOTE_DEPLOY_TOKEN_HINTS, REMOTE_OAUTH_HINTS } from "../src/hints.js";
 import { VERSION } from "../src/version.js";
@@ -120,6 +120,42 @@ describe("Http errors", () => {
     expect(err.code).toBe("PLAN_REQUIRED");
     expect(err.status).toBe(402);
     expect(err.message).toBe("Nope. Upgrade at https://x.test/up.");
+  });
+
+  it("keeps a short plain-text body but not a proxy's HTML page", async () => {
+    const plain = createFakeFetch({ status: 500, body: "upstream exploded", headers: { "content-type": "text/plain" } });
+    await expect(makeHttp(plain).invoke("x")).rejects.toThrow("POST /functions/v1/x failed (HTTP 500): upstream exploded");
+
+    const html = "<html><head><title>413 Request Entity Too Large</title></head><body>nginx</body></html>";
+    for (const headers of [{ "content-type": "text/html" }, { "content-type": "text/plain" }]) {
+      const fake = createFakeFetch({ status: 413, body: html, headers });
+      const err = (await makeHttp(fake).invoke("x").catch((e: unknown) => e)) as MicropageError;
+      expect(err.message).toBe("POST /functions/v1/x failed (HTTP 413): HTTP 413");
+      expect(err.data).toBe(html);
+    }
+  });
+
+  it("carries a 429's Retry-After as retryAfterSeconds, and only for 429", async () => {
+    const limited = createFakeFetch({ status: 429, body: { error: "Slow down." }, headers: { "Retry-After": "7" } });
+    const err = (await makeHttp(limited).invoke("x").catch((e: unknown) => e)) as MicropageError;
+    expect(err).toMatchObject({ code: "HTTP", status: 429, retryAfterSeconds: 7 });
+    expect(err.message).toBe("POST /functions/v1/x failed (HTTP 429): Slow down.");
+
+    const unavailable = createFakeFetch({ status: 503, body: { error: "Down." }, headers: { "Retry-After": "7" } });
+    const err503 = (await makeHttp(unavailable).invoke("x").catch((e: unknown) => e)) as MicropageError;
+    expect(err503.retryAfterSeconds).toBeUndefined();
+  });
+
+  it("reads Retry-After as seconds or an HTTP date", () => {
+    const now = Date.parse("2026-11-29T12:00:00Z");
+    expect(parseRetryAfter("30", now)).toBe(30);
+    expect(parseRetryAfter(" 0 ", now)).toBe(0);
+    expect(parseRetryAfter("Sun, 29 Nov 2026 12:00:09 GMT", now)).toBe(9);
+    expect(parseRetryAfter("Sun, 29 Nov 2026 11:00:00 GMT", now)).toBe(0);
+    expect(parseRetryAfter(null, now)).toBeUndefined();
+    expect(parseRetryAfter("", now)).toBeUndefined();
+    expect(parseRetryAfter("soon", now)).toBeUndefined();
+    expect(parseRetryAfter("-5", now)).toBeUndefined();
   });
 
   it("leaves a bare 403 as HTTP", async () => {

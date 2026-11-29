@@ -5,8 +5,8 @@ import type { Http } from "./http.js";
 /** The CLI's primary file: always merged first. */
 export const PRIMARY_PAGE = "landing.page";
 
-/** Total merged source cap. Real sites are a few KB; this only stops runaway input. */
-export const MAX_SOURCE_BYTES = 1_000_000;
+/** Total merged source cap, the build compiler's own, so an oversized site is refused before any request. */
+export const MAX_SOURCE_BYTES = 512 * 1024;
 
 /** llms.txt cap; the CLI has none, but it is read from disk rather than a tool argument. */
 export const MAX_LLMS_TXT_BYTES = 200_000;
@@ -181,9 +181,11 @@ export async function parsePageSource(
           { status: 403, data: err.data, cause: err },
         );
       }
+      const notMarkup = compilerRefusal(err, "PARSE_FAILED");
+      if (notMarkup) throw notMarkup;
       throw new MicropageError(
         "PARSE_FAILED",
-        `The build compiler could not parse the source: ${err.message}. Check the markup against get_markup_reference. Nothing was saved.`,
+        `The build compiler could not parse the source: ${withoutStop(err.message)}. Check the markup against get_markup_reference. Nothing was saved.`,
         { ...(err.status === undefined ? {} : { status: err.status }), data: err.data, cause: err },
       );
     }
@@ -194,6 +196,44 @@ export async function parsePageSource(
   }
   const { diagnostics, ...rest } = json as BuildJson;
   return { json: rest, diagnostics: Array.isArray(diagnostics) ? (diagnostics as RawDiagnostic[]) : null };
+}
+
+const withoutStop = (s: string): string => s.replace(/[.!?]+\s*$/, "");
+
+const UNAVAILABLE_STATUSES = new Set([502, 503, 504]);
+
+/**
+ * Compiler failures that say nothing about the markup: rate limiting, an
+ * outage, or a source over the size limit. Pointing the model at the markup
+ * reference for these sends it editing pages that are fine. null otherwise.
+ */
+function compilerRefusal(err: MicropageError, code: "PARSE_FAILED" | "CHECK_FAILED"): MicropageError | null {
+  const options = { ...(err.status === undefined ? {} : { status: err.status }), data: err.data, cause: err };
+  if (err.status === 429) {
+    const wait = err.retryAfterSeconds;
+    const when =
+      wait === undefined ? "Wait a minute, then retry" : `Retry after ${wait} second${wait === 1 ? "" : "s"}`;
+    return new MicropageError(
+      code,
+      `The build compiler is rate limiting this account (HTTP 429). ${when}; the markup is not the problem. Nothing was saved.`,
+      { ...options, ...(wait === undefined ? {} : { retryAfterSeconds: wait }) },
+    );
+  }
+  if (err.status !== undefined && UNAVAILABLE_STATUSES.has(err.status)) {
+    return new MicropageError(
+      code,
+      `The build compiler is temporarily unavailable (HTTP ${err.status}). Retry shortly; the markup is not the problem. Nothing was saved.`,
+      options,
+    );
+  }
+  if (err.status === 413) {
+    return new MicropageError(
+      code,
+      `The build compiler refused the source as too large: ${withoutStop(err.message)}. The limit applies to all pages merged together; shorten the pages. Nothing was saved.`,
+      options,
+    );
+  }
+  return null;
 }
 
 /**
@@ -226,9 +266,11 @@ export async function checkPageSource(
           { status: 403, data: err.data, cause: err },
         );
       }
+      const notMarkup = compilerRefusal(err, "CHECK_FAILED");
+      if (notMarkup) throw notMarkup;
       throw new MicropageError(
         "CHECK_FAILED",
-        `The build compiler could not check the source: ${err.message}. Nothing was saved.`,
+        `The build compiler could not check the source: ${withoutStop(err.message)}. Nothing was saved.`,
         { ...(err.status === undefined ? {} : { status: err.status }), data: err.data, cause: err },
       );
     }
