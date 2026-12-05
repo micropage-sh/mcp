@@ -114,8 +114,9 @@ function etaFor(tier: PlanTier | null): { eta_seconds: number; eta: string } {
  * it put the build back (reverted) or cannot tell whether the publish was
  * queued (status_unknown). Before touching the build it checks the page
  * source: 422 page_errors when the source has errors, 503 check_unavailable
- * when the check could not run, 409 build_changed when the build was edited
- * during the check. Anything else is a plain failure.
+ * when the check could not run. 409 build_changed means the build was edited
+ * during the check; publish-build had flipped it to publishing and put it
+ * back before queueing anything. Anything else is a plain failure.
  */
 type PublishFailure = "reverted" | "status_unknown" | "page_errors" | "check_unavailable" | "build_changed" | "other";
 
@@ -229,7 +230,8 @@ async function publishFailedError(
 
   const restore = activeChanged ? await restoreActiveBuild(ctx, project) : null;
   const note = restore ? ` ${restore.note}` : "";
-  // All three are answered before publish-build writes anything, so nothing went live.
+  // None of these three queued a publish: page_errors and check_unavailable are answered before
+  // publish-build writes anything, build_changed after it reverted its own status flip.
   if (kind === "page_errors") {
     return new MicropageError("PAGE_HAS_ERRORS", `${pageErrorsMessage(target, base?.data)}${note}`, opts);
   }
