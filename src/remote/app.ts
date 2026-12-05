@@ -19,7 +19,7 @@ import type { ServerDeps } from "../context.js";
 import { createServer, SERVER_NAME } from "../server.js";
 import { VERSION } from "../version.js";
 import { MAX_REQUEST_BODY_BYTES, MCP_PATH, allowedOrigins, remoteConfig, resourceUrlProblem, type Env } from "./config.js";
-import { depsFor, type RemoteShared } from "./deps.js";
+import { depsFor, discoveryDeps, type RemoteShared } from "./deps.js";
 import { dohLookup } from "./doh.js";
 import { createLogger, errorFacts, shortHash, type LogSink, type RequestLogEntry } from "./log.js";
 import { PermissionStore } from "./permissions.js";
@@ -53,9 +53,31 @@ const OPENAI_CHALLENGE_PATH = "/.well-known/openai-apps-challenge";
 const CONFIRM_KEY_MIN_LENGTH = 32;
 
 /**
+ * JSON-RPC methods served without a token, so directories and agents can see
+ * the tools before signing up. None reads anything user-specific. Every other
+ * method, a batch with any other member, and every non-POST still get the
+ * bearer challenge, which is what starts a client's OAuth flow.
+ */
+const DISCOVERY_METHODS: ReadonlySet<string> = new Set([
+  "initialize",
+  "notifications/initialized",
+  "ping",
+  "server/discover",
+  "tools/list",
+  "prompts/list",
+  "resources/list",
+  "resources/templates/list",
+]);
+
+/** A discovery message is a few hundred bytes; a bare request with a larger body is not discovery. */
+const DISCOVERY_MAX_BODY_BYTES = 64 * 1024;
+
+/**
  * The hosted MCP server: OAuth protected-resource metadata, a health check,
  * and /mcp, which validates the Origin, verifies the bearer, rate-limits, and
- * serves one stateless request from a per-request server instance.
+ * serves one stateless request from a per-request server instance. A bare
+ * request (no Authorization header) made only of discovery methods is served
+ * from a server built without a user; any other bare request gets the challenge.
  */
 export function createWorker(options: WorkerOptions = {}): RemoteWorker {
   // A bare `fetch` stored on an object and called as a method throws
@@ -93,6 +115,20 @@ export function createWorker(options: WorkerOptions = {}): RemoteWorker {
       onerror: (err) => logger.log({ event: "sdk_error", ...errorFacts(err) }),
     },
   );
+  // A separate handler, so deps built without a user can never reach the
+  // authenticated factory above, nor verified deps this one.
+  const discoveryHandler = createMcpHandler(
+    (ctx) => {
+      const deps = ctx.authInfo?.extra?.discoveryDeps as ServerDeps | undefined;
+      if (!deps) throw new Error("A discovery request reached the MCP handler without discovery deps.");
+      return createServer(ctx, deps);
+    },
+    {
+      legacy: "stateless",
+      maxRequestBodySize: DISCOVERY_MAX_BODY_BYTES,
+      onerror: (err) => logger.log({ event: "sdk_error", ...errorFacts(err) }),
+    },
+  );
 
   async function serveMcp(request: Request, env: Env, entry: RequestLogEntry): Promise<Response> {
     const origin = request.headers.get("origin");
@@ -111,6 +147,24 @@ export function createWorker(options: WorkerOptions = {}): RemoteWorker {
     const resourceMetadataUrl = resourceProblem ? null : prmUrl(env);
     if (!resourceMetadataUrl || !env.MCP_CONFIRM_KEY || env.MCP_CONFIRM_KEY.length < CONFIRM_KEY_MIN_LENGTH) {
       return withCors(misconfigured(entry, !resourceMetadataUrl ? (resourceProblem ?? "RESOURCE_URL") : "MCP_CONFIRM_KEY"), cors);
+    }
+
+    if (!request.headers.has("authorization")) {
+      const discovery = await readDiscovery(request);
+      if (discovery.parsed !== undefined) Object.assign(entry, describeRpc(discovery.parsed));
+      if (discovery.ok) {
+        entry.auth = "none";
+        // Not rate-limited: discovery makes no upstream call, and hosted clients
+        // share egress IPs, so a per-IP cap would refuse their connects.
+        const response = await discoveryHandler.fetch(request, {
+          authInfo: { token: "", clientId: "", scopes: [], extra: { discoveryDeps: discoveryDeps(env, { requestHost: new URL(request.url).hostname }) } },
+          parsedBody: discovery.parsed,
+        });
+        return withCors(response, cors);
+      }
+      // Anything else falls through to verification, which refuses a missing
+      // Authorization header with the challenge before the (now spent) body
+      // would be read.
     }
 
     let authInfo: AuthInfo;
@@ -247,6 +301,39 @@ export function createWorker(options: WorkerOptions = {}): RemoteWorker {
       verifiers = null;
     },
   };
+}
+
+type DiscoveryRead = { ok: true; parsed: unknown } | { ok: false; parsed?: unknown };
+
+/**
+ * Reads a bare request's body once, up to DISCOVERY_MAX_BODY_BYTES, and says
+ * whether every JSON-RPC message in it is a discovery method.
+ */
+async function readDiscovery(request: Request): Promise<DiscoveryRead> {
+  if (request.method !== "POST" || !isJsonContentType(request.headers.get("content-type"))) return { ok: false };
+  let text: string;
+  try {
+    const read = await readRequestBody(request, DISCOVERY_MAX_BODY_BYTES);
+    if (read.tooLarge) return { ok: false };
+    text = read.text;
+  } catch {
+    return { ok: false };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false };
+  }
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  const discovery =
+    messages.length > 0 &&
+    messages.every((m) => {
+      const method = m && typeof m === "object" ? (m as { method?: unknown }).method : undefined;
+      return typeof method === "string" && DISCOVERY_METHODS.has(method);
+    });
+  if (!discovery) return { ok: false, parsed };
+  return { ok: true, parsed };
 }
 
 /** Calls `done` once the response body has been fully sent, failed or been cancelled. */

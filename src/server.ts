@@ -3,6 +3,7 @@ import {
   McpServer,
   type ClientCapabilities,
   type McpRequestContext,
+  type Icon,
   type McpServerFactory,
   type ServerContext,
 } from "@modelcontextprotocol/server";
@@ -20,6 +21,9 @@ import { VERSION } from "./version.js";
 
 export const SERVER_NAME = "micropage";
 
+/** Also in server.json `icons`; keep the two in step. */
+export const SERVER_ICONS: Icon[] = [{ src: "https://docs.micropage.sh/img/micropage-icon.svg", mimeType: "image/svg+xml", sizes: ["any"] }];
+
 /**
  * Builds one server instance. Transport-agnostic and factory-shaped on
  * purpose: serveStdio calls it once per connection (plus a discarded
@@ -30,7 +34,7 @@ export const SERVER_NAME = "micropage";
  * enforces it. Node-only deps are built in src/node/.
  */
 export function createServer(ctx: McpRequestContext, deps: ServerDeps): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: VERSION }, { cacheHints: LIST_CACHE_HINTS });
+  const server = new McpServer({ name: SERVER_NAME, version: VERSION, icons: SERVER_ICONS }, { cacheHints: LIST_CACHE_HINTS });
   if (deps.onToolError) observeToolErrors(server, deps.onToolError);
 
   const toolCtx: ToolContext = {

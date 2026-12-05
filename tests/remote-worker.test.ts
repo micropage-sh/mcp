@@ -202,6 +202,8 @@ const INIT = {
   params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } },
 };
 
+const TOOL_CALL = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_projects", arguments: {} } };
+
 async function connect(token: string, headers: Record<string, string> = {}, e: Env = env(), endpoint = RESOURCE): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
     fetch: (url, init) => worker.fetch(new Request(url, init), e),
@@ -287,8 +289,8 @@ describe("routes", () => {
 });
 
 describe("authentication", () => {
-  it("answers a request without a token with 401 and a resource_metadata challenge", async () => {
-    const res = await rpc(null, INIT);
+  it("answers a tool call without a token with 401 and a resource_metadata challenge", async () => {
+    const res = await rpc(null, TOOL_CALL);
     expect(res.status).toBe(401);
     const challenge = res.headers.get("www-authenticate") ?? "";
     expect(challenge).toMatch(/^Bearer /);
@@ -512,9 +514,9 @@ describe("origin and rate limits", () => {
     const keys: string[] = [];
     const limiter: RateLimiter = { limit: async ({ key }) => (keys.push(key), { success: keys.length < 2 }) };
     const e = env({ IP_LIMITER: limiter });
-    // Bare discovery requests (no Authorization) are never counted: hosted clients share egress IPs.
+    // Bare requests (no Authorization) are never counted here: hosted clients share egress IPs.
     for (let i = 0; i < 3; i++) {
-      expect((await rpc(null, INIT, { "cf-connecting-ip": "203.0.113.9" }, e)).status).toBe(401);
+      expect((await rpc(null, TOOL_CALL, { "cf-connecting-ip": "203.0.113.9" }, e)).status).toBe(401);
     }
     expect(keys).toEqual([]);
     expect((await rpc("not-a-valid-token", INIT, { "cf-connecting-ip": "203.0.113.9" }, e)).status).toBe(401);
@@ -541,7 +543,7 @@ describe("origin and rate limits", () => {
     expect(calls).toHaveLength(0);
     expect(keys).toEqual(["ip:203.0.113.9", "ip:203.0.113.9", "ip:203.0.113.9"]);
     // A bare request stays uncounted even from an over-limit IP.
-    expect((await rpc(null, INIT, ip, e)).status).toBe(401);
+    expect((await rpc(null, TOOL_CALL, ip, e)).status).toBe(401);
     expect(keys).toHaveLength(3);
     expect(logs.filter((l) => (JSON.parse(l) as { error_code?: string }).error_code === "rate_limited")).toHaveLength(3);
   });

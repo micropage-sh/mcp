@@ -5,6 +5,15 @@
   "description": "Create, edit and publish micropage.sh landing pages and blog posts from markup.",
   "version": "0.5.0",
   "websiteUrl": "https://docs.micropage.sh/docs/mcp/overview/",
+  "icons": [
+    {
+      "src": "https://docs.micropage.sh/img/micropage-icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ],
   "repository": {
     "url": "https://github.com/micropage-sh/mcp",
     "source": "github"
