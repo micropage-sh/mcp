@@ -3,7 +3,7 @@
   "name": "io.github.micropage-sh/mcp",
   "title": "Micropage",
   "description": "Create, edit and publish micropage.sh landing pages and blog posts from markup.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "websiteUrl": "https://docs.micropage.sh/docs/mcp/overview/",
   "icons": [
     {
@@ -23,7 +23,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@micropage-sh/mcp",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "transport": {
         "type": "stdio"
       },
