@@ -52,7 +52,7 @@ Commands:
 
 Micropage is a line-oriented markup with a small, fixed set of tags — one element per line, no nesting, no inventing names. The whole grammar is roughly:
 
-- File shape: a `[site]` block (title, description, logo, favicon, lang, colors, theme_color, og_image, and identity keys type, profiles, email, alternate_name, founded, legal_name), optional `[nav]` and `[footer]`, then one or more page blocks like `[Home -> /]` / `[About -> /about]`.
+- File shape: a `[site]` block (title, description, logo, favicon, lang, colors, theme_color, og_image, and identity keys type, profiles, email, alternate_name, founded, legal_name, plus forms_endpoint: the forms endpoint used only in downloaded copies), optional `[nav]` and `[footer]`, then one or more page blocks like `[Home -> /]` / `[About -> /about]`.
 - Sections inside a page: `/// hero`, `/// section`, and (rarely) `/// html`. Both `/// hero` and `/// section` take optional `align:center` and `bg:primary|secondary|muted|success|info`.
 - Elements (~30 legal tags): `h1:`–`h5:`, `p:` (rest of line is literal), `small:`, `icon: bi bi-name`, `img: <- filename`, `button:`, `btn-secondary:`, `btn-outline:`, `link:`, `col:`, and form tags `form:`, `input:` (trailing `*` = required), `text:`, `textarea:`, `select: Label [A, B]`, `checkboxes:`, `radios:`, `submit:`.
 - Lists: `- item` (unordered) or `1. item` (ordered), one item per line; a blank line or switching `-`/`1.` starts a new list; no nesting. Use `p:` for a paragraph that starts with `- ` or `2024. `.
