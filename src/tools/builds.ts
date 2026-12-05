@@ -114,9 +114,10 @@ function etaFor(tier: PlanTier | null): { eta_seconds: number; eta: string } {
  * it put the build back (reverted) or cannot tell whether the publish was
  * queued (status_unknown). Before touching the build it checks the page
  * source: 422 page_errors when the source has errors, 503 check_unavailable
- * when the check could not run. Anything else is a plain failure.
+ * when the check could not run, 409 build_changed when the build was edited
+ * during the check. Anything else is a plain failure.
  */
-type PublishFailure = "reverted" | "status_unknown" | "page_errors" | "check_unavailable" | "other";
+type PublishFailure = "reverted" | "status_unknown" | "page_errors" | "check_unavailable" | "build_changed" | "other";
 
 function classifyPublishFailure(err: unknown): PublishFailure {
   if (!(err instanceof MicropageError)) return "other";
@@ -125,6 +126,7 @@ function classifyPublishFailure(err: unknown): PublishFailure {
   const body = data as Record<string, unknown>;
   if (err.status === 422 && body.code === "page_errors") return "page_errors";
   if (err.status === 503 && body.code === "check_unavailable") return "check_unavailable";
+  if (err.status === 409 && body.code === "build_changed") return "build_changed";
   if (err.status !== 502) return "other";
   // Unknown wins: treating a maybe-queued publish as reverted invites a double publish.
   if (body.status_unknown === true) return "status_unknown";
@@ -227,7 +229,7 @@ async function publishFailedError(
 
   const restore = activeChanged ? await restoreActiveBuild(ctx, project) : null;
   const note = restore ? ` ${restore.note}` : "";
-  // Both are answered before publish-build writes anything, so nothing went live either way.
+  // All three are answered before publish-build writes anything, so nothing went live.
   if (kind === "page_errors") {
     return new MicropageError("PAGE_HAS_ERRORS", `${pageErrorsMessage(target, base?.data)}${note}`, opts);
   }
@@ -236,6 +238,16 @@ async function publishFailedError(
       "PAGE_CHECK_UNAVAILABLE",
       "The page could not be checked for errors right now, so the publish was not started. Nothing was published. " +
         `This is temporary and not a problem with the page: wait a moment, then call publish_build again.${note}`,
+      opts,
+    );
+  }
+  if (kind === "build_changed") {
+    return new MicropageError(
+      "BUILD_CHANGED",
+      `Build v${target.number ?? "?"} (id ${target.id}) was edited while its page was being checked for errors, so the ` +
+        "publish was not started. Nothing was published. Call publish_build again. If the user is editing the page " +
+        "right now, call get_page_source first to see what would go live, and confirm with them before " +
+        `publishing.${note}`,
       opts,
     );
   }

@@ -1656,6 +1656,58 @@ describe("publish_build: page errors block publishing", () => {
     expect(b.activeBuildId).toBe(31);
   });
 
+  it("reports a 409 build_changed as retryable, pointing at get_page_source, and restores the active build", async () => {
+    const body = { error: "The page changed while it was being checked. Nothing was published. Publish again.", code: "build_changed" };
+    const b = backend({
+      activeBuildId: 31,
+      builds: [build({ id: 30, number: 4 }), build({ id: 31, number: 5 })],
+      publishStatus: 409,
+      publishBody: body,
+    });
+    const fake = serve(b);
+    const c = await connect(fake);
+    toolErrors.length = 0;
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, build: "v4", confirm: true } });
+    expect(res.isError).toBe(true);
+    expect(toolErrors[0]).toMatchObject({ code: "BUILD_CHANGED", status: 409, data: body });
+    expect(text(res)).toMatch(
+      /Build v4 \(id 30\) was edited while its page was being checked[\s\S]*Nothing was published\. Call publish_build again\.[\s\S]*get_page_source[\s\S]*restored to id 31, as before/,
+    );
+    expect(text(res)).not.toMatch(/POST \/functions|HTTP 409|check_page/);
+    expect(callsTo(fake, "PATCH", "/rest/v1/projects").map((x) => x.body)).toEqual([{ active_build_id: 30 }, { active_build_id: 31 }]);
+    expect(b.activeBuildId).toBe(31);
+  });
+
+  it("reports build_changed without touching the active build when it was not changed", async () => {
+    const b = backend({
+      activeBuildId: 31,
+      builds: [build({ id: 31, number: 5, status: "draft" })],
+      publishStatus: 409,
+      publishBody: { error: "The page changed while it was being checked.", code: "build_changed" },
+    });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, confirm: true } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/Build v5 \(id 31\) was edited[\s\S]*Call publish_build again/);
+    expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
+  });
+
+  it("leaves another 409 as a plain failure", async () => {
+    const b = backend({
+      activeBuildId: 31,
+      builds: [build({ id: 31, number: 5, status: "draft" })],
+      publishStatus: 409,
+      publishBody: { error: "Build is already publishing" },
+    });
+    const c = await connect(serve(b));
+    toolErrors.length = 0;
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, confirm: true } });
+    expect(res.isError).toBe(true);
+    expect(toolErrors[0]).not.toMatchObject({ code: "BUILD_CHANGED" });
+    expect(text(res)).toMatch(/HTTP 409[\s\S]*Build is already publishing/);
+  });
+
   it("says so in the publish_build and save_page descriptions", async () => {
     const c = await connect(serve(backend({})));
     const tools = (await c.listTools()).tools;

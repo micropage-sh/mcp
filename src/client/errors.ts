@@ -15,6 +15,8 @@ export type MicropageErrorCode =
   | "NOT_ALLOWED_IN_DEPLOY_TOKEN_MODE"
   | "PLAN_REQUIRED"
   | "PAGE_HAS_ERRORS"
+  | "PAGE_CHECK_UNAVAILABLE"
+  | "BUILD_CHANGED"
   | (string & {});
 
 export interface MicropageErrorOptions {
