@@ -485,8 +485,9 @@ export const SavePageOutput = z.object({
     .array(SaveDiagnostic)
     .nullable()
     .describe(
-      "Line-level compiler findings. null = the compiler did not report diagnostics. Fix errors and warnings before " +
-        "publishing; hints are suggestions. Each fix replaces one line of the named file.",
+      "Line-level compiler findings. null = the compiler did not report diagnostics. Errors block publishing: " +
+        "publish_build refuses the build until they are fixed. Fix warnings before publishing too; hints are " +
+        "suggestions. Each fix replaces one line of the named file.",
     ),
   page_count: z.number(),
   llms_txt: z.enum(["kept", "set", "removed", "none"]),
@@ -528,7 +529,10 @@ export async function runSavePage(ctx: ToolContext, args: z.infer<typeof SavePag
       "Saved as a draft: it never goes live until publish_build. Show the user the preview_url" +
       (saved.issues.length > 0 ? " and fix the issues listed" : "") +
       (mustFix > 0 ? `, fix the ${mustFix} error(s) and warning(s) in diagnostics, then save_page again` : "") +
-      `, and call publish_build (build "id:${saved.build.id}", confirm: true) only when the user asks to publish.`,
+      `, and call publish_build (build "id:${saved.build.id}", confirm: true) only when the user asks to publish.` +
+      (counts.error > 0
+        ? ` publish_build refuses this build while its ${counts.error} error(s) remain; warnings and hints do not block publishing.`
+        : ""),
   };
 }
 
@@ -756,6 +760,8 @@ It does not write local files (it is not \`micropage projects create\`) and cann
       description: `Compile .page markup and save it as the project's draft build. It never goes live until publish_build deploys it: call publish_build only when the user asks. Post changes rebuild the live site, not this draft.
 
 Pass the whole site source each time (pages: [{ name: "landing.page", content }], extra .page files are merged after it by name). If the project's active build is a draft or a failed build it is overwritten; otherwise a new draft is created and made active. Returns the build id and number, compiler issues (such as a missing image file), line-level diagnostics (file, line, severity, message and an optional one-line fix; fix errors and warnings, then save again) and the editor URL where the user can preview the draft; drafts have no public URL.
+
+The draft is saved even when the source has errors, but errors block publishing: publish_build refuses a build with error diagnostics until they are fixed and saved again. Warnings and hints do not block.
 
 Images are not uploaded here: call upload_asset first, then reference the file with \`img: <- filename\`. Call get_markup_reference before writing markup you are unsure of, and check_page to see diagnostics without saving. Saving also registers the source's forms on the project.`,
       inputSchema: SavePageInput,

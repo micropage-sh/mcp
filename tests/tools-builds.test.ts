@@ -237,6 +237,9 @@ function serve(b: Backend): FakeFetch {
   return fake;
 }
 
+/** What tool handlers threw, in order: the SDK's isError result keeps only the message. */
+const toolErrors: unknown[] = [];
+
 async function connect(
   fake: FakeFetch,
   extraEnv: Record<string, string> = {},
@@ -252,7 +255,7 @@ async function connect(
     },
     { fetch: fake.fetch },
   );
-  const server = createServer({ era: "legacy" }, deps);
+  const server = createServer({ era: "legacy" }, { ...deps, onToolError: (_tool, err) => toolErrors.push(err) });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   client = new Client(
@@ -1535,6 +1538,130 @@ describe("publish_build rollback", () => {
     const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, confirm: true } });
     expect(res.isError).toBe(true);
     expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
+  });
+});
+
+describe("publish_build: page errors block publishing", () => {
+  const pageErrors = (n: number) => ({
+    error: `Publishing is blocked: ${n} errors in the page. Fix them, save, then publish again.`,
+    code: "page_errors",
+    error_count: n,
+    diagnostics: Array.from({ length: n }, (_, i) => ({
+      line: 10 + i,
+      column: 1,
+      severity: "error",
+      code: "unknown-block",
+      message: `Unknown block "x${i}"`,
+    })),
+  });
+
+  it("refuses with PAGE_HAS_ERRORS, lists the error lines and points at check_page and save_page", async () => {
+    const b = backend({
+      activeBuildId: 31,
+      builds: [build({ id: 31, number: 5, status: "draft" })],
+      publishStatus: 422,
+      publishBody: pageErrors(2),
+    });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, confirm: true } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/Publishing is blocked: 2 errors in the page source of build v5 \(id 31\)\. Nothing was published\./);
+    expect(text(res)).toMatch(/Line 10: Unknown block \W+x0\W+\. Line 11: Unknown block \W+x1\W+\. Lines count in the build's merged source/);
+    expect(text(res)).toMatch(/check_page[\s\S]*save_page[\s\S]*Warnings and hints do not block publishing/);
+    expect(text(res)).not.toMatch(/POST \/functions|HTTP 422/);
+    expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
+  });
+
+  it("keeps the code, status and the server's diagnostics on the error", async () => {
+    const body = pageErrors(1);
+    const b = backend({ activeBuildId: 31, builds: [build({ id: 31, number: 5, status: "draft" })], publishStatus: 422, publishBody: body });
+    const c = await connect(serve(b));
+    toolErrors.length = 0;
+    await c.callTool({ name: "publish_build", arguments: { project: UUID, confirm: true } });
+    expect(toolErrors).toHaveLength(1);
+    expect(toolErrors[0]).toMatchObject({ code: "PAGE_HAS_ERRORS", status: 422, data: body });
+    expect((toolErrors[0] as Error).message).toMatch(/Publishing is blocked: 1 error in the page source/);
+  });
+
+  it("restores the previous active build when an older build with errors was named", async () => {
+    const b = backend({
+      activeBuildId: 31,
+      builds: [build({ id: 30, number: 4 }), build({ id: 31, number: 5 })],
+      publishStatus: 422,
+      publishBody: pageErrors(1),
+    });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, build: "v4", confirm: true } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/build v4 \(id 30\)\. Nothing was published\.[\s\S]*restored to id 31, as before/);
+    expect(callsTo(fake, "PATCH", "/rest/v1/projects").map((x) => x.body)).toEqual([{ active_build_id: 30 }, { active_build_id: 31 }]);
+    expect(b.activeBuildId).toBe(31);
+  });
+
+  it("lists at most 10 lines and counts the rest", async () => {
+    const b = backend({ activeBuildId: 31, builds: [build({ id: 31, number: 5, status: "draft" })], publishStatus: 422, publishBody: pageErrors(13) });
+    const c = await connect(serve(b));
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, confirm: true } });
+    expect(text(res)).toMatch(/13 errors in the page source[\s\S]*Line 19: [\s\S]*And 3 more\./);
+    expect(text(res)).not.toMatch(/Line 20:/);
+  });
+
+  it("still refuses clearly when the body carries no usable diagnostics", async () => {
+    const b = backend({
+      activeBuildId: 31,
+      builds: [build({ id: 31, number: 5, status: "draft" })],
+      publishStatus: 422,
+      publishBody: { error: "Publishing is blocked", code: "page_errors", diagnostics: [null, { line: 3 }, "x"] },
+    });
+    const c = await connect(serve(b));
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, confirm: true } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/Publishing is blocked: errors in the page source of build v5 \(id 31\)\. Nothing was published\. Fix the errors: check_page/);
+  });
+
+  it("leaves another 422 as a plain failure", async () => {
+    const b = backend({
+      activeBuildId: 31,
+      builds: [build({ id: 31, number: 5, status: "draft" })],
+      publishStatus: 422,
+      publishBody: { error: "Source is too large", code: "page_check_failed" },
+    });
+    const c = await connect(serve(b));
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, confirm: true } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/HTTP 422[\s\S]*Source is too large/);
+    expect(text(res)).not.toMatch(/Publishing is blocked/);
+  });
+
+  it("reports a 503 check_unavailable as temporary and retryable, restoring the active build", async () => {
+    const body = { error: "Could not check the page for errors right now. Nothing was published. Try again.", code: "check_unavailable" };
+    const b = backend({
+      activeBuildId: 31,
+      builds: [build({ id: 30, number: 4 }), build({ id: 31, number: 5 })],
+      publishStatus: 503,
+      publishBody: body,
+    });
+    const fake = serve(b);
+    const c = await connect(fake);
+    toolErrors.length = 0;
+    const res = await c.callTool({ name: "publish_build", arguments: { project: UUID, build: "v4", confirm: true } });
+    expect(res.isError).toBe(true);
+    expect(toolErrors[0]).toMatchObject({ code: "PAGE_CHECK_UNAVAILABLE", status: 503, data: body });
+    expect(text(res)).toMatch(
+      /could not be checked for errors right now[\s\S]*Nothing was published\.[\s\S]*not a problem with the page[\s\S]*publish_build again[\s\S]*restored to id 31/,
+    );
+    expect(text(res)).not.toMatch(/check_page|save_page/);
+    expect(b.activeBuildId).toBe(31);
+  });
+
+  it("says so in the publish_build and save_page descriptions", async () => {
+    const c = await connect(serve(backend({})));
+    const tools = (await c.listTools()).tools;
+    const description = (name: string) => tools.find((t) => t.name === name)?.description ?? "";
+    expect(description("publish_build")).toMatch(/Errors in the page source block publishing[\s\S]*PAGE_HAS_ERRORS[\s\S]*Warnings and hints never block/);
+    expect(description("save_page")).toMatch(/errors block publishing[\s\S]*Warnings and hints do not block/);
   });
 });
 

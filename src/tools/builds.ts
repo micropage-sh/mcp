@@ -112,15 +112,20 @@ function etaFor(tier: PlanTier | null): { eta_seconds: number; eta: string } {
 /**
  * publish-build answers 502 when the publisher webhook failed, saying whether
  * it put the build back (reverted) or cannot tell whether the publish was
- * queued (status_unknown). Anything else is a plain failure.
+ * queued (status_unknown). Before touching the build it checks the page
+ * source: 422 page_errors when the source has errors, 503 check_unavailable
+ * when the check could not run. Anything else is a plain failure.
  */
-type PublishFailure = "reverted" | "status_unknown" | "other";
+type PublishFailure = "reverted" | "status_unknown" | "page_errors" | "check_unavailable" | "other";
 
 function classifyPublishFailure(err: unknown): PublishFailure {
-  if (!(err instanceof MicropageError) || err.status !== 502) return "other";
+  if (!(err instanceof MicropageError)) return "other";
   const data = err.data;
   if (!data || typeof data !== "object") return "other";
   const body = data as Record<string, unknown>;
+  if (err.status === 422 && body.code === "page_errors") return "page_errors";
+  if (err.status === 503 && body.code === "check_unavailable") return "check_unavailable";
+  if (err.status !== 502) return "other";
   // Unknown wins: treating a maybe-queued publish as reverted invites a double publish.
   if (body.status_unknown === true) return "status_unknown";
   if (body.reverted === true) return "reverted";
@@ -156,6 +161,41 @@ async function restoreActiveBuild(ctx: ToolContext, project: Project): Promise<{
   }
 }
 
+/** How many error lines the refusal spells out; the rest stay in the error's data. */
+export const MAX_LISTED_PAGE_ERRORS = 10;
+
+/**
+ * The refusal for a build whose source has errors. Lines count in the build's
+ * merged source: only save_page knows the file boundaries, and they are not stored.
+ */
+function pageErrorsMessage(target: BuildRow, data: unknown): string {
+  const body = (data ?? {}) as Record<string, unknown>;
+  const lines: string[] = [];
+  for (const entry of Array.isArray(body.diagnostics) ? body.diagnostics : []) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const d = entry as Record<string, unknown>;
+    if (typeof d.message !== "string" || !d.message.trim()) continue;
+    const message = d.message.trim().slice(0, 300);
+    const at = typeof d.line === "number" && Number.isInteger(d.line) && d.line >= 1 ? `Line ${d.line}: ` : "";
+    lines.push(`${at}${/[.!?]$/.test(message) ? message : `${message}.`}`);
+  }
+  const reported = typeof body.error_count === "number" && Number.isInteger(body.error_count) ? body.error_count : 0;
+  const count = Math.max(reported, lines.length);
+  const head =
+    `Publishing is blocked: ${count > 0 ? `${count} error${count === 1 ? "" : "s"}` : "errors"} in the page source of ` +
+    `build v${target.number ?? "?"} (id ${target.id}). Nothing was published.`;
+  const listed = lines.slice(0, MAX_LISTED_PAGE_ERRORS);
+  const more = count - listed.length;
+  const list =
+    listed.length > 0
+      ? ` ${listed.join(" ")}${more > 0 ? ` And ${more} more.` : ""} Lines count in the build's merged source, as get_page_source returns it.`
+      : "";
+  return (
+    `${head}${list} Fix the errors: check_page lists every diagnostic by file and line without saving; then save_page ` +
+    "the corrected source and call publish_build with the build it returns. Warnings and hints do not block publishing."
+  );
+}
+
 async function publishFailedError(
   ctx: ToolContext,
   project: Project,
@@ -187,6 +227,18 @@ async function publishFailedError(
 
   const restore = activeChanged ? await restoreActiveBuild(ctx, project) : null;
   const note = restore ? ` ${restore.note}` : "";
+  // Both are answered before publish-build writes anything, so nothing went live either way.
+  if (kind === "page_errors") {
+    return new MicropageError("PAGE_HAS_ERRORS", `${pageErrorsMessage(target, base?.data)}${note}`, opts);
+  }
+  if (kind === "check_unavailable") {
+    return new MicropageError(
+      "PAGE_CHECK_UNAVAILABLE",
+      "The page could not be checked for errors right now, so the publish was not started. Nothing was published. " +
+        `This is temporary and not a problem with the page: wait a moment, then call publish_build again.${note}`,
+      opts,
+    );
+  }
   if (kind === "reverted") {
     return new MicropageError(
       "PUBLISH_REJECTED",
@@ -593,6 +645,8 @@ export function registerBuildTools(server: McpServer, ctx: ToolContext): void {
       description: `Deploy a micropage build to the project's public URL. This changes what visitors see, so only call it when the user explicitly asks to publish, and pass confirm: true.
 
 Defaults to the active build (the draft save_page just wrote); pass \`build\` with the id save_page returned to be exact, or an older build number to roll back to it (that build becomes active). Refused while another build of the project is still publishing.
+
+Errors in the page source block publishing: a build whose source has error diagnostics is refused with PAGE_HAS_ERRORS (older builds named for a rollback included), listing the error lines; nothing is published. Fix them with check_page and save_page, then publish the new build. Warnings and hints never block.
 
 It returns at once with status publishing, after_event_id and an ETA (builds wait about 3 minutes in the queue unless the account is Pro+). Then call get_deploy_status with that build and after_event_id to follow it to the end. It does not save source; call save_page first.`,
       inputSchema: PublishBuildInput,
