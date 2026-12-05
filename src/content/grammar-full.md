@@ -93,7 +93,7 @@ For other labels and languages use the trailing `type:` (after a space, only the
 - `type:organization`: autocomplete organization
 - `type:text`: text input, no hint
 
-Autofill hints are only for the visitor's own details: add `type:text` when a matching field asks about someone or something else (friend, attendee, pet). `type:email` makes the browser block anything that isn't one well-formed address (`john at gmail`, two addresses, `none`); the server doesn't check the format. On a newsletter form keep `email` in the label: subscriber capture ignores `type:email` and doesn't recognize `E-mail` or labels like `Courriel`.
+Autofill hints are only for the visitor's own details: add `type:text` when a matching field asks about someone or something else (friend, attendee, pet). `type:email` makes the browser block anything that isn't one well-formed address (`john at gmail`, two addresses, `none`); the server doesn't check the format. On a newsletter form, subscriber capture takes the address from the `type:email` field, else a field whose label says email (`E-mail` included), else any answer that is one address; a value that isn't an address never becomes a subscriber.
 
 Form confirmation: without `success:`, a form shows `Thank you. Your message was sent.` and a newsletter form shows `Thank you. You're subscribed.` (and no Submit again button). `newsletter:` in markup only chooses the wording — subscriber capture is enabled per form in the web app, never from markup.
 
@@ -306,7 +306,7 @@ Autofill hints are only for the visitor's own details. If a field like `Name` or
 
 `type:email` also turns on the browser's email check, which blocks values such as `john at gmail`, two addresses, `Jane <jane@example.com>` or `none`, and in some browsers non-ASCII characters before the `@`. An optional field can still be empty. The server doesn't check the format, and fields without `type:email` accept any text.
 
-On a newsletter form, keep the word `email` in the label. Subscriber capture finds the address by the label, so `type:email` alone, or a label like `E-mail` or `Courriel`, doesn't create a subscriber.
+On a newsletter form, subscriber capture takes the address from the `type:email` field first, so a label in any language works (`input: Courriel* type:email`). Without one, it uses a field whose label says email (`E-mail` included), then any answer that is a single address. A value that isn't an address never becomes a subscriber.
 
 Errors
 
