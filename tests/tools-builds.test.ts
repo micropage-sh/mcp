@@ -65,8 +65,12 @@ interface Backend {
   domain: string;
   builds: BuildState[];
   events: EventState[];
-  /** Status the "id,status" re-read reports, to simulate a publish starting mid-save. */
-  rereadStatus?: string;
+  /** projects.page_revision; the save_page RPC checks and bumps it like the database function. */
+  pageRevision: number;
+  /** Runs before the save_page RPC is applied, to simulate another writer or a publish starting. */
+  beforeRpc?: (b: Backend) => void;
+  /** HTTP status the save_page RPC answers with instead of running. */
+  rpcStatus?: number;
   /** Called on each builds status poll (select of the poll columns), to advance a deploy. */
   onStatusPoll?: (b: Backend, pollIndex: number) => void;
   statusPolls: number;
@@ -75,8 +79,6 @@ interface Backend {
   deleteStatus?: number;
   /** Runs before each PATCH of builds is applied, to simulate another writer. */
   beforeBuildPatch?: (b: Backend) => void;
-  /** HTTP status a PATCH of builds answers with instead of success. */
-  buildPatchStatus?: number;
   /** HTTP status publish-build answers with instead of success. */
   publishStatus?: number;
   /** Body publish-build answers with alongside publishStatus. */
@@ -103,6 +105,7 @@ function backend(overrides: Partial<Backend> = {}): Backend {
   return {
     tier: "pro",
     activeBuildId: 30,
+    pageRevision: 3,
     domain: "acme",
     builds: [build({ id: 30, number: 4 })],
     events: [],
@@ -158,7 +161,7 @@ function serve(b: Backend): FakeFetch {
       case "GET /rest/v1/projects":
         return {
           body: [
-            { id: 7, uuid: UUID, name: "Acme", domain: b.domain, custom_domain: null, active_build_id: b.activeBuildId, status: "active", created_at: null },
+            { id: 7, uuid: UUID, name: "Acme", domain: b.domain, custom_domain: null, active_build_id: b.activeBuildId, status: "active", created_at: null, page_revision: b.pageRevision },
           ],
         };
       case "PATCH /rest/v1/projects": {
@@ -177,9 +180,6 @@ function serve(b: Backend): FakeFetch {
       }
       case "GET /rest/v1/builds": {
         const select = q.get("select") ?? "";
-        if (select === "id,status" && b.rereadStatus) {
-          return { body: filterBuilds(b, q).map((r) => ({ id: r.id, status: b.rereadStatus })) };
-        }
         if (select === "id,number,status,failure_reason,updated_at") {
           b.onStatusPoll?.(b, b.statusPolls);
           b.statusPolls++;
@@ -187,13 +187,45 @@ function serve(b: Backend): FakeFetch {
         return { body: filterBuilds(b, q) };
       }
       case "PATCH /rest/v1/builds": {
-        if (b.buildPatchStatus) return { status: b.buildPatchStatus, body: { message: "upstream down" } };
         b.beforeBuildPatch?.(b);
         const rows = filterBuilds(b, q);
         const body = call.body as { raw_content?: string; json_content?: unknown };
         if (body.raw_content !== undefined) for (const r of rows) r.raw_content = body.raw_content;
         if (body.json_content !== undefined) for (const r of rows) r.json_content = body.json_content;
         return { body: rows };
+      }
+      case "POST /rest/v1/rpc/save_page": {
+        if (b.rpcStatus) return { status: b.rpcStatus, body: { message: "upstream down" } };
+        b.beforeRpc?.(b);
+        const a = call.body as {
+          p_project_id: number;
+          p_build_id: number;
+          p_raw_content: string;
+          p_json_content: unknown;
+          p_expected_revision: number | null;
+        };
+        const refuse = (status: number, message: string, details?: unknown) => ({
+          status,
+          body: { code: `PT${status}`, message, details: details === undefined ? null : JSON.stringify(details), hint: null },
+        });
+        const target = a.p_project_id === 7 ? b.builds.find((x) => x.id === a.p_build_id) : undefined;
+        if (!target) return refuse(404, "build_not_found");
+        if (a.p_expected_revision !== null && a.p_expected_revision !== b.pageRevision) {
+          return refuse(409, "page_revision_conflict", { current_revision: b.pageRevision, active_build_id: b.activeBuildId });
+        }
+        if (!["draft", "failed"].includes(target.status)) return refuse(409, "build_not_editable", { build_id: target.id, status: target.status });
+        const changed = target.raw_content !== a.p_raw_content || JSON.stringify(target.json_content) !== JSON.stringify(a.p_json_content);
+        target.raw_content = a.p_raw_content;
+        target.json_content = a.p_json_content;
+        if (b.activeBuildId === target.id) {
+          if (changed) b.pageRevision++;
+        } else {
+          b.activeBuildId = target.id;
+          b.pageRevision++;
+        }
+        return {
+          body: { build_id: target.id, build_number: target.number, build_status: target.status, active_build_id: target.id, page_revision: b.pageRevision },
+        };
       }
       case "POST /rest/v1/builds": {
         const next = build({
@@ -490,34 +522,40 @@ describe("save_page", () => {
       diagnostics: true,
     });
 
-    const patch = callsTo(fake, "PATCH", "/rest/v1/builds");
-    expect(patch).toHaveLength(1);
-    const pq = new URL(patch[0]!.url).searchParams;
-    expect(pq.get("id")).toBe("eq.30");
-    expect(pq.get("status")).toBe("in.(draft,failed)");
-    expect(Object.keys(patch[0]!.body as object).sort()).toEqual(["json_content", "raw_content"]);
+    const rpc = callsTo(fake, "POST", "/rest/v1/rpc/save_page");
+    expect(rpc).toHaveLength(1);
+    expect(rpc[0]!.body).toEqual({
+      p_project_id: 7,
+      p_build_id: 30,
+      p_raw_content: (parse[0]!.body as { text: string }).text,
+      p_json_content: { site: { title: "New" }, pages: [{ meta: {}, body: [] }] },
+      p_expected_revision: 3,
+    });
+    expect(callsTo(fake, "PATCH", "/rest/v1/builds")).toHaveLength(0);
     expect(callsTo(fake, "POST", "/rest/v1/builds")).toHaveLength(0);
     expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
 
     expect(res.structuredContent).toMatchObject({
       build: { id: 30, number: 4 },
       action: "updated_draft",
+      page_revision: 4,
       live: false,
       preview_url: "https://app.micropage.sh/editor/7",
       next: expect.stringMatching(/never goes live until publish_build/),
     });
   });
 
-  it("re-reads the status right before the PATCH", async () => {
+  it("reads the revision with the project before the build, and leaves the status check to the RPC after parsing", async () => {
     const b = backend({ builds: [build({ id: 30, number: 4, status: "draft" })] });
     const fake = serve(b);
     const c = await connect(fake);
     await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
-    const order = fake.calls.map((call) => `${call.method} ${path(call)} ${new URL(call.url).searchParams.get("select") ?? ""}`);
-    const reread = order.indexOf("GET /rest/v1/builds id,status");
-    const patch = order.findIndex((o) => o.startsWith("PATCH /rest/v1/builds"));
-    expect(reread).toBeGreaterThan(order.findIndex((o) => o.startsWith("POST parse")));
-    expect(patch).toBe(reread + 1);
+    const order = fake.calls.map((call) => `${call.method} ${path(call)}`);
+    const project = order.indexOf("GET /rest/v1/projects");
+    expect(new URL(fake.calls[project]!.url).searchParams.get("select")).toMatch(/page_revision/);
+    expect(project).toBeLessThan(order.indexOf("GET /rest/v1/builds"));
+    expect(order.indexOf("POST /rest/v1/rpc/save_page")).toBe(order.indexOf("POST parse") + 1);
+    expect(order.filter((o) => o === "GET /rest/v1/builds")).toHaveLength(1);
   });
 
   it("overwrites a failed active build too", async () => {
@@ -527,7 +565,7 @@ describe("save_page", () => {
     const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
     expect(res.isError, text(res)).toBeFalsy();
     expect(res.structuredContent).toMatchObject({ action: "updated_draft", build: { id: 30 } });
-    expect(callsTo(fake, "PATCH", "/rest/v1/builds")).toHaveLength(1);
+    expect(callsTo(fake, "POST", "/rest/v1/rpc/save_page")).toHaveLength(1);
     expect(callsTo(fake, "POST", "/rest/v1/builds")).toHaveLength(0);
   });
 
@@ -547,20 +585,23 @@ describe("save_page", () => {
       parser_version: "2",
     });
     expect((callsTo(fake, "POST", "parse")[0]!.body as { build_id: unknown }).build_id).toBe(100);
-    const fill = callsTo(fake, "PATCH", "/rest/v1/builds");
-    expect(fill).toHaveLength(1);
-    const fq = new URL(fill[0]!.url).searchParams;
-    expect(fq.get("id")).toBe("eq.100");
-    expect(fq.get("status")).toBe("in.(draft,failed)");
-    expect(fill[0]!.body).toEqual({ json_content: { site: { title: "New" }, pages: [{ meta: {}, body: [] }] } });
-    const setActive = callsTo(fake, "PATCH", "/rest/v1/projects");
-    expect(setActive).toHaveLength(1);
-    expect(new URL(setActive[0]!.url).searchParams.get("id")).toBe("eq.7");
-    expect(setActive[0]!.body).toEqual({ active_build_id: 100 });
+    const rpc = callsTo(fake, "POST", "/rest/v1/rpc/save_page");
+    expect(rpc).toHaveLength(1);
+    expect(rpc[0]!.body).toEqual({
+      p_project_id: 7,
+      p_build_id: 100,
+      p_raw_content: "[site]\ntitle: A",
+      p_json_content: { site: { title: "New" }, pages: [{ meta: {}, body: [] }] },
+      p_expected_revision: 3,
+    });
+    expect(callsTo(fake, "PATCH", "/rest/v1/builds")).toHaveLength(0);
+    expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
+    expect(b.activeBuildId).toBe(100);
     expect(res.structuredContent).toMatchObject({
       action: "created_draft",
       build: { id: 100, number: 5, status: "draft" },
       previous_active_build_id: 30,
+      page_revision: 4,
     });
   });
 
@@ -572,12 +613,10 @@ describe("save_page", () => {
     const order = fake.calls.map((call) => `${call.method} ${path(call)}`);
     const insert = order.indexOf("POST /rest/v1/builds");
     const parse = order.indexOf("POST parse");
-    const fill = order.indexOf("PATCH /rest/v1/builds");
-    const setActive = order.indexOf("PATCH /rest/v1/projects");
+    const store = order.indexOf("POST /rest/v1/rpc/save_page");
     expect(insert).toBeGreaterThanOrEqual(0);
     expect(parse).toBeGreaterThan(insert);
-    expect(fill).toBeGreaterThan(parse);
-    expect(setActive).toBeGreaterThan(fill);
+    expect(store).toBeGreaterThan(parse);
   });
 
   it("parses a new project's first draft with that draft's id", async () => {
@@ -612,19 +651,19 @@ describe("save_page", () => {
     expect(text(res)).not.toMatch(/Nothing was saved/);
     expect(callsTo(fake, "POST", "/rest/v1/builds")).toHaveLength(1);
     expect(callsTo(fake, "PATCH", "/rest/v1/builds")).toHaveLength(0);
+    expect(callsTo(fake, "POST", "/rest/v1/rpc/save_page")).toHaveLength(0);
     expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
     expect(b.activeBuildId).toBe(30);
   });
 
   it("names the empty draft, keeping the HTTP error, when storing a new draft's compiled content fails", async () => {
-    const b = backend({ buildPatchStatus: 500 });
+    const b = backend({ rpcStatus: 500 });
     const fake = serve(b);
     const c = await connect(fake);
     const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
     expect(res.isError).toBe(true);
     expect(text(res)).toMatch(/HTTP 500\): upstream down\. Draft v5 \(id:100\).*not made active/);
     expect((callsTo(fake, "POST", "parse")[0]!.body as { build_id: unknown }).build_id).toBe(100);
-    expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
     expect(b.activeBuildId).toBe(30);
   });
 
@@ -646,17 +685,17 @@ describe("save_page", () => {
     expect(callsTo(fake, "POST", "/rest/v1/builds")).toHaveLength(1);
     expect(callsTo(fake, "POST", "parse").map((p) => (p.body as { build_id: unknown }).build_id)).toEqual([100, 100]);
 
-    const [claim, fill] = callsTo(fake, "PATCH", "/rest/v1/builds");
+    const [claim, ...rest] = callsTo(fake, "PATCH", "/rest/v1/builds");
+    expect(rest).toHaveLength(0);
     const cq = new URL(claim!.url).searchParams;
     expect(cq.get("id")).toBe("eq.100");
     expect(cq.get("project_id")).toBe("eq.7");
     expect(cq.get("status")).toBe("eq.draft");
     expect(cq.get("json_content")).toBe("is.null");
     expect(claim!.body).toEqual({ raw_content: "y", parser_version: "2" });
-    const fq = new URL(fill!.url).searchParams;
-    expect(fq.get("id")).toBe("eq.100");
-    expect(fq.get("status")).toBe("in.(draft,failed)");
-    expect(fill!.body).toEqual({ json_content: { site: { title: "New" }, pages: [] } });
+    const rpc = callsTo(fake, "POST", "/rest/v1/rpc/save_page");
+    expect(rpc).toHaveLength(1);
+    expect(rpc[0]!.body).toMatchObject({ p_build_id: 100, p_raw_content: "y", p_json_content: { site: { title: "New" }, pages: [] } });
 
     expect(b.activeBuildId).toBe(100);
     expect(b.builds.filter((x) => x.id === 100)).toMatchObject([{ raw_content: "y", json_content: { site: { title: "New" } } }]);
@@ -706,7 +745,8 @@ describe("save_page", () => {
     const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
     expect(res.isError, text(res)).toBeFalsy();
     expect(callsTo(fake, "POST", "/rest/v1/builds")).toHaveLength(1);
-    expect(callsTo(fake, "PATCH", "/rest/v1/builds").map((p) => new URL(p.url).searchParams.get("id"))).toEqual(["eq.100"]);
+    expect(callsTo(fake, "PATCH", "/rest/v1/builds")).toHaveLength(0);
+    expect((callsTo(fake, "POST", "/rest/v1/rpc/save_page")[0]!.body as { p_build_id: number }).p_build_id).toBe(100);
     expect(b.builds.find((x) => x.id === 20)).toMatchObject({ raw_content: "[site]\ntitle: Old", json_content: null });
     expect(res.structuredContent).toMatchObject({ build: { id: 100 }, previous_active_build_id: 30 });
   });
@@ -717,7 +757,8 @@ describe("save_page", () => {
     const c = await connect(fake);
     const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
     expect(res.isError, text(res)).toBeFalsy();
-    expect(callsTo(fake, "PATCH", "/rest/v1/builds").map((p) => new URL(p.url).searchParams.get("id"))).toEqual(["eq.100"]);
+    expect(callsTo(fake, "PATCH", "/rest/v1/builds")).toHaveLength(0);
+    expect((callsTo(fake, "POST", "/rest/v1/rpc/save_page")[0]!.body as { p_build_id: number }).p_build_id).toBe(100);
     expect(b.builds.find((x) => x.id === 30)).toMatchObject({ raw_content: "[site]\ntitle: Old", json_content: null });
     expect(b.activeBuildId).toBe(100);
   });
@@ -748,7 +789,8 @@ describe("save_page", () => {
     const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
     expect(res.isError, text(res)).toBeFalsy();
     expect(callsTo(fake, "POST", "/rest/v1/builds")).toHaveLength(1);
-    expect(callsTo(fake, "PATCH", "/rest/v1/builds").map((p) => new URL(p.url).searchParams.get("id"))).toEqual(["eq.100"]);
+    expect(callsTo(fake, "PATCH", "/rest/v1/builds")).toHaveLength(0);
+    expect((callsTo(fake, "POST", "/rest/v1/rpc/save_page")[0]!.body as { p_build_id: number }).p_build_id).toBe(100);
     expect(b.builds.find((x) => x.id === 31)).toMatchObject({ raw_content: "[site]\ntitle: Old", json_content: null });
     expect(b.activeBuildId).toBe(100);
   });
@@ -799,13 +841,20 @@ describe("save_page", () => {
     expect(writes(fake)).toHaveLength(0);
   });
 
-  it("refuses, without writing the build, when the draft started publishing between read and PATCH", async () => {
-    const b = backend({ builds: [build({ id: 30, number: 4, status: "draft" })], rereadStatus: "publishing" });
+  it("refuses, without writing the build, when the draft started publishing between read and save", async () => {
+    const b = backend({
+      builds: [build({ id: 30, number: 4, status: "draft" })],
+      beforeRpc: (s) => {
+        s.builds[0]!.status = "publishing";
+      },
+    });
     const fake = serve(b);
     const c = await connect(fake);
     const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
     expect(res.isError).toBe(true);
-    expect(text(res)).toMatch(/publishing.*Nothing was saved/);
+    expect(text(res)).toMatch(/changed to \\"publishing\\".*Nothing was saved/);
+    expect(b.builds[0]).toMatchObject({ raw_content: "[site]\ntitle: Old" });
+    expect(b.pageRevision).toBe(3);
     expect(callsTo(fake, "PATCH", "/rest/v1/builds")).toHaveLength(0);
     expect(callsTo(fake, "POST", "/rest/v1/builds")).toHaveLength(0);
     expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
@@ -817,12 +866,12 @@ describe("save_page", () => {
     const c = await connect(fake);
 
     await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }], llms_txt: "# Acme\n" } });
-    let body = callsTo(fake, "PATCH", "/rest/v1/builds").at(-1)!.body as { json_content: { site: Record<string, unknown> } };
-    expect(body.json_content.site).toEqual({ title: "New", llms_txt: "# Acme" });
+    let body = callsTo(fake, "POST", "/rest/v1/rpc/save_page").at(-1)!.body as { p_json_content: { site: Record<string, unknown> } };
+    expect(body.p_json_content.site).toEqual({ title: "New", llms_txt: "# Acme" });
 
     await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
-    body = callsTo(fake, "PATCH", "/rest/v1/builds").at(-1)!.body as { json_content: { site: Record<string, unknown> } };
-    expect(body.json_content.site.llms_txt).toBe("old llms");
+    body = callsTo(fake, "POST", "/rest/v1/rpc/save_page").at(-1)!.body as { p_json_content: { site: Record<string, unknown> } };
+    expect(body.p_json_content.site.llms_txt).toBe("old llms");
   });
 
   it("reports compiler issues", async () => {
@@ -866,8 +915,8 @@ describe("save_page", () => {
     expect(res.isError, text(res)).toBeFalsy();
     expect((callsTo(fake, "POST", "parse")[0]!.body as { diagnostics: unknown }).diagnostics).toBe(true);
 
-    const stored = callsTo(fake, "PATCH", "/rest/v1/builds")[0]!.body as { json_content: Record<string, unknown> };
-    expect(stored.json_content).toEqual({ site: {}, pages: [{ meta: {}, body: [] }], manifest: {} });
+    const stored = callsTo(fake, "POST", "/rest/v1/rpc/save_page")[0]!.body as { p_json_content: Record<string, unknown> };
+    expect(stored.p_json_content).toEqual({ site: {}, pages: [{ meta: {}, body: [] }], manifest: {} });
     expect(b.builds.find((x) => x.id === 30)!.json_content).not.toHaveProperty("diagnostics");
 
     expect(res.structuredContent).toMatchObject({
@@ -900,9 +949,9 @@ describe("save_page", () => {
     expect((res.structuredContent as { next: string }).next).not.toMatch(/diagnostics/);
     const summary = (res.content as { text: string }[])[0]!.text.split("\n\n")[0]!;
     expect(summary).toBe("Updated draft v4 (id 30); not live.");
-    expect(callsTo(fake, "PATCH", "/rest/v1/builds")[0]!.body).toEqual({
-      raw_content: "x",
-      json_content: { site: { title: "New" }, pages: [{ meta: {}, body: [] }] },
+    expect(callsTo(fake, "POST", "/rest/v1/rpc/save_page")[0]!.body).toMatchObject({
+      p_raw_content: "x",
+      p_json_content: { site: { title: "New" }, pages: [{ meta: {}, body: [] }] },
     });
   });
 
@@ -924,6 +973,109 @@ describe("save_page", () => {
     const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
     expect((res.structuredContent as { next: string }).next).not.toMatch(/diagnostics/);
     expect(text(res)).toMatch(/Diagnostics: 1 hint\(s\), more not shown\./);
+  });
+
+  it("passes the revision the caller read through to the RPC and returns the new one", async () => {
+    const b = backend({ builds: [build({ id: 30, number: 4, status: "draft" })], pageRevision: 7 });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const read = await c.callTool({ name: "get_page_source", arguments: { project: UUID } });
+    const revision = (read.structuredContent as { page_revision: number }).page_revision;
+    expect(revision).toBe(7);
+    const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }], revision } });
+    expect(res.isError, text(res)).toBeFalsy();
+    expect((callsTo(fake, "POST", "/rest/v1/rpc/save_page")[0]!.body as { p_expected_revision: unknown }).p_expected_revision).toBe(7);
+    expect(res.structuredContent).toMatchObject({ page_revision: 8 });
+  });
+
+  it("refuses a stale revision before parsing or writing anything", async () => {
+    const b = backend({ pageRevision: 5 });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }], revision: 4 } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/The page changed since you read it \(now revision 5\)\. Nothing was saved\. Call get_page_source/);
+    expect(toolErrors.at(-1)).toMatchObject({ code: "PAGE_REVISION_CONFLICT" });
+    expect(callsTo(fake, "POST", "parse")).toHaveLength(0);
+    expect(writes(fake)).toHaveLength(0);
+  });
+
+  it("refuses with PAGE_REVISION_CONFLICT, leaving the draft alone, when someone else saves while it parses", async () => {
+    const b = backend({
+      builds: [build({ id: 30, number: 4, status: "draft" })],
+      beforeRpc: (s) => {
+        if (s.pageRevision === 3) {
+          s.builds[0]!.raw_content = "theirs";
+          s.pageRevision = 4;
+        }
+      },
+    });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "mine" }] } });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/now revision 4\)\. Nothing was saved/);
+    expect((callsTo(fake, "POST", "/rest/v1/rpc/save_page")[0]!.body as { p_expected_revision: unknown }).p_expected_revision).toBe(3);
+    expect(b.builds[0]!.raw_content).toBe("theirs");
+  });
+
+  it("after a conflict on a new draft, the retry takes that draft over instead of forking another", async () => {
+    const b = backend({
+      beforeRpc: (s) => {
+        if (s.pageRevision === 3) s.pageRevision = 4;
+      },
+    });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const failed = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }] } });
+    expect(failed.isError).toBe(true);
+    expect(toolErrors.at(-1)).toMatchObject({ code: "PAGE_REVISION_CONFLICT" });
+    expect(b.activeBuildId).toBe(30);
+
+    const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "y" }] } });
+    expect(res.isError, text(res)).toBeFalsy();
+    expect(callsTo(fake, "POST", "/rest/v1/builds")).toHaveLength(1);
+    expect(callsTo(fake, "POST", "/rest/v1/rpc/save_page").map((r) => (r.body as { p_build_id: number; p_expected_revision: number }))).toEqual([
+      expect.objectContaining({ p_build_id: 100, p_expected_revision: 3 }),
+      expect.objectContaining({ p_build_id: 100, p_expected_revision: 4 }),
+    ]);
+    expect(b.activeBuildId).toBe(100);
+    expect(res.structuredContent).toMatchObject({ action: "created_draft", build: { id: 100 }, page_revision: 5 });
+  });
+
+  it("revision 0 on a new project with no active build is sent as 0, not dropped as falsy", async () => {
+    const b = backend({ activeBuildId: null, builds: [], pageRevision: 0 });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const read = await c.callTool({ name: "get_page_source", arguments: { project: UUID } });
+    expect((read.structuredContent as { page_revision: unknown }).page_revision).toBe(0);
+    const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }], revision: 0 } });
+    expect(res.isError, text(res)).toBeFalsy();
+    const rpc = callsTo(fake, "POST", "/rest/v1/rpc/save_page");
+    expect(rpc).toHaveLength(1);
+    expect((rpc[0]!.body as { p_expected_revision: unknown }).p_expected_revision).toBe(0);
+    expect(res.structuredContent).toMatchObject({ action: "created_draft", page_revision: 1 });
+  });
+
+  it("revision 0 against a page that has moved on is refused before any write", async () => {
+    const b = backend({ pageRevision: 2 });
+    const fake = serve(b);
+    const c = await connect(fake);
+    const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }], revision: 0 } });
+    expect(res.isError).toBe(true);
+    expect(toolErrors.at(-1)).toMatchObject({ code: "PAGE_REVISION_CONFLICT" });
+    expect(text(res)).toMatch(/now revision 2\)/);
+    expect(writes(fake)).toHaveLength(0);
+  });
+
+  it("rejects a negative or fractional revision before any network call", async () => {
+    const fake = serve(backend());
+    const c = await connect(fake);
+    for (const revision of [-1, 1.5, "3"]) {
+      const res = await c.callTool({ name: "save_page", arguments: { project: UUID, pages: [{ name: "landing.page", content: "x" }], revision } });
+      expect(res.isError, String(revision)).toBe(true);
+    }
+    expect(fake.calls).toHaveLength(0);
   });
 
   it("rejects bad page names and duplicates before any network call", async () => {
@@ -1744,6 +1896,7 @@ describe("list_builds, get_page_source, create_project", () => {
       build: { id: 30, number: 4, is_active: true },
       source: "[site]\ntitle: Acme",
       llms_txt: "# Acme",
+      page_revision: 3,
       assets: ["hero.png", "logo.svg"],
     });
   });

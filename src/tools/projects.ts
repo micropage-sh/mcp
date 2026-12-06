@@ -2,7 +2,15 @@ import type { CallToolResult, InputRequiredResult, McpServer, ServerContext } fr
 import * as z from "zod";
 
 import { DESTRUCTIVE, OUT, RO, WRITE } from "../annotations.js";
-import { BuildRefInput, findBuild, getBuildById, parseBuildRef, saveDraft, type SaveDraftResult } from "../client/builds.js";
+import {
+  BuildRefInput,
+  findBuild,
+  getBuildById,
+  pageRevisionConflict,
+  parseBuildRef,
+  saveDraft,
+  type SaveDraftResult,
+} from "../client/builds.js";
 import { CNAME_TARGET, platformDomains } from "../client/config.js";
 import { MicropageError } from "../client/errors.js";
 import { eq, inList } from "../client/http.js";
@@ -214,6 +222,10 @@ export const GetPageSourceOutput = z.object({
     .nullable()
     .describe("The raw .page markup. Several files were merged into one when saved; edit it as landing.page."),
   llms_txt: z.string().nullable().describe("The site's /llms.txt as stored on this build, if any."),
+  page_revision: z
+    .number()
+    .nullable()
+    .describe("The project's page revision, read before the source; pass it to save_page as `revision`."),
   assets: z
     .array(z.string())
     .nullable()
@@ -281,6 +293,7 @@ export async function runGetPageSource(
       : null,
     source: build?.raw_content ?? null,
     llms_txt: build?.llms_txt ?? null,
+    page_revision: project.page_revision ?? null,
     assets,
   };
 }
@@ -446,6 +459,15 @@ export const SavePageInput = z
       .describe(
         "The site's /llms.txt, stored verbatim. Omit to keep the current build's llms.txt; pass an empty string to remove it.",
       ),
+    revision: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        "The page_revision from get_page_source; pass it when editing so a change made since your read (in the " +
+          "editor, the CLI or another session) is not overwritten. Omitted, the page's revision at save time is used.",
+      ),
   })
   .strict();
 
@@ -491,6 +513,7 @@ export const SavePageOutput = z.object({
     ),
   page_count: z.number(),
   llms_txt: z.enum(["kept", "set", "removed", "none"]),
+  page_revision: z.number().nullable().describe("The page's revision after this save; pass it as `revision` on the next save_page."),
   live: z.literal(false).describe("Always false: save_page never changes the live site; the draft goes live only with publish_build."),
   preview_url: z.string().describe("Where the user can preview this draft: the project in the micropage editor."),
   live_url: z.string().nullable().describe("The public URL; it still shows the last published build."),
@@ -502,10 +525,14 @@ export async function runSavePage(ctx: ToolContext, args: z.infer<typeof SavePag
   const { text, map } = concatPagesWithMap(args.pages);
   await gateTool(ctx, "save_page");
   const project = await resolveProject(ctx, args.project);
+  const current = typeof project.page_revision === "number" ? project.page_revision : null;
+  // A stale revision is refused before compiling, so no draft is created for it.
+  if (args.revision !== undefined && current !== null && args.revision !== current) throw pageRevisionConflict(current);
 
   const saved: SaveDraftResult = await saveDraft(ctx.http, ctx.config, {
     projectId: project.id,
     activeBuildId: project.active_build_id,
+    expectedRevision: args.revision ?? current,
     text,
     sourceMap: map,
     llmsTxt: args.llms_txt,
@@ -522,6 +549,7 @@ export async function runSavePage(ctx: ToolContext, args: z.infer<typeof SavePag
     diagnostics: saved.diagnostics,
     page_count: saved.page_count,
     llms_txt: saved.llms_txt,
+    page_revision: saved.page_revision,
     live: false,
     preview_url: project.editor_url,
     live_url: project.live_url,
@@ -717,7 +745,7 @@ It does not return the page source (use get_page_source) or follow a deploy in p
       title: "Read a project's .page source",
       description: `Return the raw .page markup of a micropage project's active build (or of a given build number), plus its stored llms.txt and the filenames uploaded to the project.
 
-Call it before editing an existing site: change the returned source and send the whole file back with save_page as landing.page. Pass \`version\` to read an older build, e.g. to restore it. The source was merged from all .page files when saved, so it comes back as one file.
+Call it before editing an existing site: change the returned source and send the whole file back with save_page as landing.page, passing page_revision as \`revision\`. Pass \`version\` to read an older build, e.g. to restore it. The source was merged from all .page files when saved, so it comes back as one file.
 
 Read-only; it does not show what is live (get_project tells you which build is deployed) and does not download images.`,
       inputSchema: GetPageSourceInput,
@@ -762,6 +790,8 @@ It does not write local files (it is not \`micropage projects create\`) and cann
 Pass the whole site source each time (pages: [{ name: "landing.page", content }], extra .page files are merged after it by name). If the project's active build is a draft or a failed build it is overwritten; otherwise a new draft is created and made active. Returns the build id and number, compiler issues (such as a missing image file), line-level diagnostics (file, line, severity, message and an optional one-line fix; fix errors and warnings, then save again) and the editor URL where the user can preview the draft; drafts have no public URL.
 
 The draft is saved even when the source has errors, but errors block publishing: publish_build refuses a build with error diagnostics until they are fixed and saved again. Warnings and hints do not block.
+
+Pass the page_revision from get_page_source as \`revision\`: if the page changed since that read (in the editor, the CLI or another session), the save is refused with PAGE_REVISION_CONFLICT and nothing is written; re-read it, merge, and save again.
 
 Images are not uploaded here: call upload_asset first, then reference the file with \`img: <- filename\`. Call get_markup_reference before writing markup you are unsure of, and check_page to see diagnostics without saving. Saving also registers the source's forms on the project.`,
       inputSchema: SavePageInput,

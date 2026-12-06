@@ -1,7 +1,7 @@
 import * as z from "zod";
 
 import type { MicropageConfig } from "./config.js";
-import { MicropageError } from "./errors.js";
+import { MicropageError, type MicropageErrorOptions } from "./errors.js";
 import { eq, gt, inList, is, lt, type Http } from "./http.js";
 import {
   collectParseIssues,
@@ -151,6 +151,12 @@ interface ActiveBuildRow {
 export interface SaveDraftInput {
   projectId: number;
   activeBuildId: number | null;
+  /**
+   * The projects.page_revision the edit is based on, read before the active
+   * build. save_page refuses with PAGE_REVISION_CONFLICT when the page changed
+   * since; null skips the check.
+   */
+  expectedRevision: number | null;
   /** Merged .page source (concatPagesWithMap). */
   text: string;
   /** Maps the compiler's merged-source lines back to the .page files. */
@@ -169,6 +175,17 @@ export interface SaveDraftResult {
   diagnostics: MappedDiagnostic[] | null;
   page_count: number;
   llms_txt: "kept" | "set" | "removed" | "none";
+  /** The project's page revision after the save. */
+  page_revision: number | null;
+}
+
+/** What the save_page database function returns. */
+interface SavePageRpcResult {
+  build_id: number;
+  build_number: number | null;
+  build_status: string | null;
+  active_build_id: number;
+  page_revision: number;
 }
 
 /**
@@ -176,10 +193,11 @@ export interface SaveDraftResult {
  * project's active build is overwritten while it is a draft or failed;
  * otherwise a new draft is inserted with the CLI's payload and made active.
  *
- * The publisher reads json_content when the job starts, which can be minutes
- * after publish-build flipped the status, so the status is re-read right
- * before the PATCH and the PATCH itself is filtered on an editable status:
- * a build that started publishing in between is never overwritten.
+ * Both paths end in the save_page database function, which in one transaction
+ * checks the page revision, refuses a build that is no longer a draft or
+ * failed (the publisher reads json_content when its job starts, minutes after
+ * publish-build flipped the status), stores the content and makes the build
+ * active.
  */
 export async function saveDraft(
   http: Http,
@@ -218,26 +236,32 @@ export async function saveDraft(
     };
   };
 
+  const store = (buildId: number, json: unknown) =>
+    http.rpc<SavePageRpcResult>("save_page", {
+      p_project_id: input.projectId,
+      p_build_id: buildId,
+      p_raw_content: input.text,
+      p_json_content: json,
+      p_expected_revision: input.expectedRevision,
+    });
+
   if (reuse) {
     const { json, issues, diagnostics, page_count } = await compile(active.id);
-    const current = await getBuildById<{ id: number; status: string | null }>(http, input.projectId, active.id, "id,status");
-    if (!current || !isEditable(current.status)) throw draftMoved(active.number, current?.status ?? "deleted");
-
-    const rows = await http.patch<{ id: number; number: number | null; status: string | null }>(
-      "builds",
-      { id: eq(active.id), project_id: eq(input.projectId), status: inList(EDITABLE_STATUSES) },
-      { raw_content: input.text, json_content: json },
-    );
-    const row = rows[0];
-    if (!row) throw draftMoved(active.number, "no longer a draft");
+    let res: SavePageRpcResult;
+    try {
+      res = await store(active.id, json);
+    } catch (err) {
+      throw savePageRefusal(err, active.number) ?? err;
+    }
     return {
-      build: { id: row.id, number: row.number ?? active.number, status: row.status ?? current.status },
+      build: { id: res.build_id, number: res.build_number ?? active.number, status: res.build_status ?? active.status },
       action: "updated_draft",
       previous_active_build_id: null,
       issues,
       diagnostics,
       page_count,
       llms_txt: llmsState,
+      page_revision: res.page_revision ?? null,
     };
   }
 
@@ -254,29 +278,80 @@ export async function saveDraft(
     throw uncompiledDraft(err, created);
   });
 
-  const rows = await http
-    .patch<DraftRow>(
-      "builds",
-      { id: eq(created.id), project_id: eq(input.projectId), status: inList(EDITABLE_STATUSES) },
-      { json_content: json },
-    )
-    .catch((err: unknown) => {
-      rememberLeftover(input.projectId, created.id);
-      throw uncompiledDraft(err, created);
-    });
-  const row = rows[0];
-  if (!row) throw draftMoved(created.number, "no longer a draft");
+  let res: SavePageRpcResult;
+  try {
+    res = await store(created.id, json);
+  } catch (err) {
+    const refusal = savePageRefusal(err, created.number);
+    if (refusal?.code === "BUILD_STATE_CHANGED") throw refusal;
+    // A revision conflict or a failed write leaves the new draft inactive and
+    // uncompiled, so the retry takes it over instead of forking another.
+    rememberLeftover(input.projectId, created.id);
+    throw refusal ?? uncompiledDraft(err, created);
+  }
   ownLeftovers.delete(input.projectId);
-  await setActiveBuild(http, input.projectId, row.id);
   return {
-    build: { id: row.id, number: row.number ?? created.number ?? null, status: row.status ?? created.status ?? "draft" },
+    build: {
+      id: res.build_id,
+      number: res.build_number ?? created.number ?? null,
+      status: res.build_status ?? created.status ?? "draft",
+    },
     action: "created_draft",
     previous_active_build_id: input.activeBuildId,
     issues,
     diagnostics,
     page_count,
     llms_txt: llmsState,
+    page_revision: res.page_revision ?? null,
   };
+}
+
+/**
+ * The save_page function's refusals as model-facing errors, or null for any
+ * other failure. PostgREST sends RAISE ... USING ERRCODE 'PT409' as HTTP 409
+ * with the reason in `message` and a JSON string in `details`.
+ */
+function savePageRefusal(err: unknown, buildNumber: number | null): MicropageError | null {
+  if (!(err instanceof MicropageError) || !err.data || typeof err.data !== "object") return null;
+  const body = err.data as { message?: unknown; details?: unknown };
+  const details = parseDetails(body.details);
+  const options = { ...(err.status === undefined ? {} : { status: err.status }), data: err.data, cause: err };
+  if (err.status === 409 && body.message === "page_revision_conflict") {
+    const current = typeof details.current_revision === "number" ? details.current_revision : null;
+    return pageRevisionConflict(current, options);
+  }
+  if (err.status === 409 && body.message === "build_not_editable") {
+    return draftMoved(buildNumber, typeof details.status === "string" ? details.status : "no longer a draft");
+  }
+  if (err.status === 404 && body.message === "build_not_found") return draftMoved(buildNumber, "deleted");
+  if (err.status === 404 && body.message === "project_not_found") {
+    return new MicropageError(
+      "PROJECT_NOT_FOUND",
+      "The project no longer exists in this account. Nothing was saved. Call list_projects to see valid projects.",
+      options,
+    );
+  }
+  return null;
+}
+
+function parseDetails(details: unknown): Record<string, unknown> {
+  if (typeof details !== "string") return {};
+  try {
+    const parsed: unknown = JSON.parse(details);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function pageRevisionConflict(current: number | null, options: MicropageErrorOptions = {}): MicropageError {
+  const now = current === null ? "" : ` (now revision ${current})`;
+  return new MicropageError(
+    "PAGE_REVISION_CONFLICT",
+    `The page changed since you read it${now}. Nothing was saved. Call get_page_source to re-read it, merge your ` +
+      "edits, and call save_page again with that revision.",
+    options,
+  );
 }
 
 type DraftRow = { id: number; number: number | null; status: string | null };

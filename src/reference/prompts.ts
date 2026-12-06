@@ -77,7 +77,7 @@ export function registerPrompts(server: McpServer, hints: ModeHints = STDIO_HINT
         "1. Call get_page_source for the project to get the current .page files. Never rewrite from memory.",
         `2. ${READ_GRAMMAR}`,
         "3. Make the smallest edit that does what I asked. Keep every other line, section, page and the [site] block exactly as they are; reuse the colors the [site] block already declares.",
-        "4. Save with save_page, passing every page (the edited one and the untouched ones), then show me what changed and the preview or editor URL.",
+        "4. Save with save_page, passing every page (the edited one and the untouched ones) and the page_revision get_page_source returned as revision, then show me what changed and the preview or editor URL. If it refuses with PAGE_REVISION_CONFLICT, re-read the source and redo the edit on it.",
         "",
         "This saves a draft. Do not call publish_build unless I explicitly ask you to publish.",
       ]),

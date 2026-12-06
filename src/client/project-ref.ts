@@ -27,7 +27,7 @@ export const ProjectRef = z
   );
 
 /** Columns read for every resolved project. */
-export const PROJECT_COLUMNS = "id,uuid,name,domain,custom_domain,active_build_id,status,created_at";
+export const PROJECT_COLUMNS = "id,uuid,name,domain,custom_domain,active_build_id,status,created_at,page_revision";
 
 export interface ProjectRow {
   id: number;
@@ -38,6 +38,8 @@ export interface ProjectRow {
   active_build_id: number | null;
   status: string | null;
   created_at: string | null;
+  /** Bumped by the database whenever the page changes; absent from rows a caller built itself. */
+  page_revision?: number | null;
 }
 
 export interface Project extends ProjectRow {

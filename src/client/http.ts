@@ -154,6 +154,11 @@ export class Http {
     return out ?? [];
   }
 
+  /** A Postgres function exposed by PostgREST (POST /rest/v1/rpc/<name>), with named arguments. */
+  async rpc<T = unknown>(name: string, args: object): Promise<T> {
+    return this.request<T>("POST", this.restUrl(`rpc/${name}`), { body: args });
+  }
+
   async invoke<T = unknown>(name: string, body?: unknown): Promise<T> {
     return this.request<T>("POST", this.functionUrl(name), body === undefined ? {} : { body });
   }

@@ -17,6 +17,7 @@ export type MicropageErrorCode =
   | "PAGE_HAS_ERRORS"
   | "PAGE_CHECK_UNAVAILABLE"
   | "BUILD_CHANGED"
+  | "PAGE_REVISION_CONFLICT"
   | (string & {});
 
 export interface MicropageErrorOptions {

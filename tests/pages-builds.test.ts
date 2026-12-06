@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import { parseBuildRef } from "../src/client/builds.js";
+import { parseBuildRef, resetOwnLeftovers, saveDraft, type SaveDraftInput } from "../src/client/builds.js";
 import { formatDeployEvent, pollDeployStatus, type Clock } from "../src/client/deploy-events.js";
 import { MicropageError } from "../src/client/errors.js";
 import {
@@ -491,5 +491,189 @@ describe("pollDeployStatus", () => {
     });
     expect(r.done).toBe(true);
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("saveDraft through the save_page RPC", () => {
+  const config = { buildCompilerUrl: "https://bc.test" };
+  const RPC_URL = "https://supabase.test/rest/v1/rpc/save_page";
+  const compiled = { site: { title: "New" }, pages: [{ meta: {}, body: [] }] };
+  const input = (over: Partial<SaveDraftInput> = {}): SaveDraftInput => ({
+    projectId: 7,
+    activeBuildId: 30,
+    expectedRevision: 3,
+    text: "[site]\ntitle: New",
+    sourceMap: concatPagesWithMap([{ name: "landing.page", content: "[site]\ntitle: New" }]).map,
+    ...over,
+  });
+  const activeDraft = { body: [{ id: 30, number: 4, status: "draft", llms_txt: null }] };
+  const activeDeployed = { body: [{ id: 30, number: 4, status: "deployed", llms_txt: null }] };
+  const refusal = (status: number, message: string, details: unknown = null) => ({
+    status,
+    body: { code: `PT${status}`, message, details: details === null ? null : JSON.stringify(details), hint: null },
+  });
+  const rpcCalls = (calls: RecordedCall[]) => calls.filter((c) => c.url === RPC_URL);
+
+  beforeEach(() => resetOwnLeftovers());
+
+  it("overwrites an editable active build with one RPC call carrying the expected revision", async () => {
+    const fake = createFakeFetch(
+      activeDraft,
+      { body: compiled },
+      { body: { build_id: 30, build_number: 4, build_status: "draft", active_build_id: 30, page_revision: 4 } },
+    );
+    const res = await saveDraft(makeHttp(fake), config, input());
+
+    const [rpc] = rpcCalls(fake.calls);
+    expect(fake.calls).toHaveLength(3);
+    expect(rpc!.method).toBe("POST");
+    expect(rpc!.headers.authorization).toBe("Bearer token-1");
+    expect(rpc!.headers.apikey).toBe("anon-key");
+    expect(rpc!.body).toEqual({
+      p_project_id: 7,
+      p_build_id: 30,
+      p_raw_content: "[site]\ntitle: New",
+      p_json_content: compiled,
+      p_expected_revision: 3,
+    });
+    expect(res).toMatchObject({ action: "updated_draft", build: { id: 30, number: 4, status: "draft" }, page_revision: 4 });
+  });
+
+  it("passes a null expected revision through, which skips the server check", async () => {
+    const fake = createFakeFetch(
+      activeDraft,
+      { body: compiled },
+      { body: { build_id: 30, build_number: 4, build_status: "draft", active_build_id: 30, page_revision: 9 } },
+    );
+    await saveDraft(makeHttp(fake), config, input({ expectedRevision: null }));
+    expect((rpcCalls(fake.calls)[0]!.body as { p_expected_revision: unknown }).p_expected_revision).toBeNull();
+  });
+
+  it("maps page_revision_conflict to PAGE_REVISION_CONFLICT with the current revision", async () => {
+    const fake = createFakeFetch(activeDraft, { body: compiled }, refusal(409, "page_revision_conflict", { current_revision: 5, active_build_id: 30 }));
+    const err = (await saveDraft(makeHttp(fake), config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err).toBeInstanceOf(MicropageError);
+    expect(err.code).toBe("PAGE_REVISION_CONFLICT");
+    expect(err.status).toBe(409);
+    expect(err.message).toBe(
+      "The page changed since you read it (now revision 5). Nothing was saved. Call get_page_source to re-read it, " +
+        "merge your edits, and call save_page again with that revision.",
+    );
+  });
+
+  it("still reads as a conflict when the details are missing", async () => {
+    const fake = createFakeFetch(activeDraft, { body: compiled }, refusal(409, "page_revision_conflict"));
+    const err = (await saveDraft(makeHttp(fake), config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err.code).toBe("PAGE_REVISION_CONFLICT");
+    expect(err.message).toMatch(/^The page changed since you read it\. Nothing was saved\./);
+  });
+
+  it("maps build_not_editable to BUILD_STATE_CHANGED naming the new status", async () => {
+    const fake = createFakeFetch(activeDraft, { body: compiled }, refusal(409, "build_not_editable", { build_id: 30, status: "publishing" }));
+    const err = (await saveDraft(makeHttp(fake), config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err.code).toBe("BUILD_STATE_CHANGED");
+    expect(err.message).toMatch(/Draft v4 changed to "publishing".*Nothing was saved/);
+  });
+
+  it("maps build_not_found to BUILD_STATE_CHANGED (deleted) and project_not_found to PROJECT_NOT_FOUND", async () => {
+    let fake = createFakeFetch(activeDraft, { body: compiled }, refusal(404, "build_not_found"));
+    let err = (await saveDraft(makeHttp(fake), config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err.code).toBe("BUILD_STATE_CHANGED");
+    expect(err.message).toMatch(/changed to "deleted"/);
+
+    fake = createFakeFetch(activeDraft, { body: compiled }, refusal(404, "project_not_found"));
+    err = (await saveDraft(makeHttp(fake), config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err.code).toBe("PROJECT_NOT_FOUND");
+    expect(err.message).toMatch(/Nothing was saved/);
+  });
+
+  it("leaves other RPC failures as they are on the reuse path", async () => {
+    const fake = createFakeFetch(activeDraft, { body: compiled }, { status: 500, body: { message: "boom" } });
+    const err = (await saveDraft(makeHttp(fake), config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err.code).toBe("HTTP");
+    expect(err.message).toMatch(/rpc\/save_page failed \(HTTP 500\): boom/);
+  });
+
+  it("creates the draft raw-only, then stores and activates it through the RPC", async () => {
+    const fake = createFakeFetch(
+      activeDeployed,
+      { body: [] },
+      { status: 201, body: [{ id: 100, number: 5, status: "draft" }] },
+      { body: compiled },
+      { body: { build_id: 100, build_number: 5, build_status: "draft", active_build_id: 100, page_revision: 4 } },
+    );
+    const res = await saveDraft(makeHttp(fake), config, input());
+    const insert = fake.calls[2]!;
+    expect(insert.method).toBe("POST");
+    expect(insert.body).toEqual({ project_id: 7, raw_content: "[site]\ntitle: New", status: "draft", parser_version: "2" });
+    expect(rpcCalls(fake.calls)[0]!.body).toMatchObject({ p_build_id: 100, p_json_content: compiled, p_expected_revision: 3 });
+    expect(fake.calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
+    expect(res).toMatchObject({ action: "created_draft", build: { id: 100, number: 5 }, previous_active_build_id: 30, page_revision: 4 });
+  });
+
+  it("on a conflict after creating a draft, remembers it so the retry takes it over instead of inserting", async () => {
+    const fake = createFakeFetch(
+      activeDeployed,
+      { body: [] },
+      { status: 201, body: [{ id: 100, number: 5, status: "draft" }] },
+      { body: compiled },
+      refusal(409, "page_revision_conflict", { current_revision: 4, active_build_id: 30 }),
+    );
+    const http = makeHttp(fake);
+    const err = (await saveDraft(http, config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err.code).toBe("PAGE_REVISION_CONFLICT");
+    expect(err.message).toMatch(/now revision 4/);
+
+    fake.push(
+      activeDeployed,
+      { body: [{ id: 100, number: 5, status: "draft" }] },
+      { body: compiled },
+      { body: { build_id: 100, build_number: 5, build_status: "draft", active_build_id: 100, page_revision: 5 } },
+    );
+    const before = fake.calls.length;
+    const res = await saveDraft(http, config, input({ expectedRevision: 4 }));
+    const retry = fake.calls.slice(before);
+    const claim = retry[1]!;
+    expect(claim.method).toBe("PATCH");
+    expect(new URL(claim.url).searchParams.get("id")).toBe("eq.100");
+    expect(retry.filter((c) => c.method === "POST" && c.url.endsWith("/rest/v1/builds"))).toHaveLength(0);
+    expect(rpcCalls(retry)[0]!.body).toMatchObject({ p_build_id: 100, p_expected_revision: 4 });
+    expect(res).toMatchObject({ action: "created_draft", build: { id: 100 }, page_revision: 5 });
+  });
+
+  it("does not remember a created draft that started publishing", async () => {
+    const fake = createFakeFetch(
+      activeDeployed,
+      { body: [] },
+      { status: 201, body: [{ id: 100, number: 5, status: "draft" }] },
+      { body: compiled },
+      refusal(409, "build_not_editable", { build_id: 100, status: "publishing" }),
+    );
+    const http = makeHttp(fake);
+    const err = (await saveDraft(http, config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err.code).toBe("BUILD_STATE_CHANGED");
+    expect(err.message).toMatch(/Draft v5 changed to "publishing"/);
+
+    fake.push(activeDeployed, { body: [] }, { status: 201, body: [{ id: 101, number: 6, status: "draft" }] }, { body: compiled }, {
+      body: { build_id: 101, build_number: 6, build_status: "draft", active_build_id: 101, page_revision: 4 },
+    });
+    const before = fake.calls.length;
+    await saveDraft(http, config, input());
+    const retry = fake.calls.slice(before);
+    // Straight to the age-gated lookup: no claim attempt on build 100.
+    expect(retry[1]!.method).toBe("GET");
+    expect(retry.filter((c) => c.method === "PATCH")).toHaveLength(0);
+  });
+
+  it("names the empty draft when the RPC fails for another reason after creating it", async () => {
+    const fake = createFakeFetch(
+      activeDeployed,
+      { body: [] },
+      { status: 201, body: [{ id: 100, number: 5, status: "draft" }] },
+      { body: compiled },
+      { status: 500, body: { message: "upstream down" } },
+    );
+    const err = (await saveDraft(makeHttp(fake), config, input()).catch((e: unknown) => e)) as MicropageError;
+    expect(err.message).toMatch(/HTTP 500\): upstream down\. Draft v5 \(id:100\).*not made active/);
   });
 });
