@@ -53,6 +53,14 @@ const OPENAI_CHALLENGE_PATH = "/.well-known/openai-apps-challenge";
 const CONFIRM_KEY_MIN_LENGTH = 32;
 
 /**
+ * The scope clients should request. Without one they fall back to Supabase's
+ * scopes_supported, which includes openid, and Supabase refuses to mint an ID
+ * token while the project signs with its HS256 secret ("HS256 is not
+ * supported for ID token signing"), failing claude.ai's token exchange.
+ */
+const OAUTH_SCOPES = ["email"];
+
+/**
  * JSON-RPC methods served without a token, so directories and agents can see
  * the tools before signing up. None reads anything user-specific. Every other
  * method, a batch with any other member, and every non-POST still get the
@@ -195,7 +203,7 @@ export function createWorker(options: WorkerOptions = {}): RemoteWorker {
         );
       }
       entry.error_code = err instanceof OAuthError ? String(err.code) : "auth_failed";
-      return withCors(bearerAuthChallengeResponse(err, { resourceMetadataUrl }), cors);
+      return withCors(bearerAuthChallengeResponse(err, { resourceMetadataUrl, requiredScopes: OAUTH_SCOPES }), cors);
     }
 
     const verified = authInfo.extra?.verified as VerifiedAuth;
@@ -408,6 +416,7 @@ export function buildMetadata(env: Env): OAuthProtectedResourceMetadata {
     },
     resourceServerUrl: new URL(env.RESOURCE_URL),
     resourceName: "micropage",
+    scopesSupported: OAUTH_SCOPES,
     serviceDocumentationUrl: new URL("https://docs.micropage.sh/docs/mcp/overview/"),
   });
 }

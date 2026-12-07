@@ -249,6 +249,8 @@ describe("routes", () => {
       const doc = (await res.json()) as Record<string, unknown>;
       expect(doc.resource).toBe(RESOURCE);
       expect(doc.authorization_servers).toEqual([`${SUPABASE}/auth/v1`]);
+      // Steers clients off openid, which Supabase cannot sign with HS256.
+      expect(doc.scopes_supported).toEqual(["email"]);
     }
   });
 
@@ -295,6 +297,7 @@ describe("authentication", () => {
     const challenge = res.headers.get("www-authenticate") ?? "";
     expect(challenge).toMatch(/^Bearer /);
     expect(challenge).toContain(`resource_metadata="${PRM_URL}"`);
+    expect(challenge).toContain('scope="email"');
   });
 
   it("refuses a session JWT without a client_id claim, without asking Supabase", async () => {
