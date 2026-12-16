@@ -1,14 +1,8 @@
-import { STDIO_HINTS, type ModeHints } from "../hints.js";
+import type { ModeHints } from "../hints.js";
 import { currentUserId, type AuthProvider } from "./auth-provider.js";
-import { MicropageError, PRICING_URL } from "./errors.js";
 import { eq, type Http } from "./http.js";
 
-export { PRICING_URL };
-
 export type PlanTier = "free" | "pro" | "pro_plus";
-
-/** The stdio refusal; same wording as the CLI (cli/src/plan.js), addressed to the model. */
-export const UPGRADE_MESSAGE = STDIO_HINTS.planRequired;
 
 export const PLAN_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -64,14 +58,14 @@ export interface PlanGateOptions {
   ttlMs?: number;
   /** Shared across gates (one per request on the remote server). */
   cache?: PlanTierCache;
-  /** Wording of the no-user-id and plan errors. Defaults to the stdio wording. */
-  hints?: Pick<ModeHints, "tokenNoUser" | "planRequired">;
+  /** Wording of the no-user-id error. Defaults to the stdio wording. */
+  hints?: Pick<ModeHints, "tokenNoUser">;
 }
 
 /**
- * The CLI's client-side Pro gate: reads customers.plan_tier under RLS and
- * caches it for 5 minutes per user. A product gate, not a security boundary;
- * the server enforces its own per-feature limits.
+ * Reads customers.plan_tier under RLS and caches it for 5 minutes per user,
+ * for reporting (whoami). It gates nothing: every tool works on every plan,
+ * and the server enforces its own per-feature limits.
  */
 export class PlanGate {
   private readonly http: Http;
@@ -79,7 +73,7 @@ export class PlanGate {
   private readonly now: () => number;
   private readonly ttlMs: number;
   private readonly cache: PlanTierCache;
-  private readonly hints: Pick<ModeHints, "tokenNoUser" | "planRequired"> | undefined;
+  private readonly hints: Pick<ModeHints, "tokenNoUser"> | undefined;
 
   constructor(options: PlanGateOptions) {
     this.http = options.http;
@@ -119,19 +113,6 @@ export class PlanGate {
     });
     this.cache.inflight.set(userId, lookup);
     return lookup;
-  }
-
-  /**
-   * Throws PLAN_REQUIRED unless the account is pro or pro_plus. Deploy-token
-   * mode skips the lookup: exchange-deploy-token refuses the exchange with
-   * `plan_required` unless the token owner is Pro+ at that moment, so a
-   * working deploy-token session already implies a paid plan (and a downgrade
-   * takes effect at the next exchange).
-   */
-  async requirePaidPlan(): Promise<void> {
-    if (this.auth.mode === "deploy_token") return;
-    const tier = await this.getPlanTier();
-    if (!isPaidTier(tier)) throw new MicropageError("PLAN_REQUIRED", (this.hints ?? STDIO_HINTS).planRequired);
   }
 
   clearCache(): void {

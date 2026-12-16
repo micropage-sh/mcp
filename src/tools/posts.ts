@@ -653,8 +653,8 @@ export async function runPublishPost(
   const notes = [
     res.emailed ? `Emailed to ${res.recipient_count} recipient(s); sending runs in the background.` : "Published on the web only; no email.",
     rebuild.rebuild_queued
-      ? "A site rebuild of the live build was queued; the post appears under /content once it deploys. It starts after up to " +
-        `about 3 minutes in the queue unless the account is Pro+, then takes 1-2 minutes. ${followNote(rebuild)}`
+      ? "A site rebuild of the live build was queued; the post appears under /content once it deploys. It starts right " +
+        `away and takes 1-2 minutes. ${followNote(rebuild)}`
       : post.web_visibility === "none"
         ? "The post has visibility none, so no web page changes."
         : "The project has no published build yet, so the post is not on a site until the page is published with publish_build.",

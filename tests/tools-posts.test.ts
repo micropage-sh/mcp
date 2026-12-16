@@ -1134,7 +1134,7 @@ describe("publish_post note", () => {
     const { confirmation_token } = preview.structuredContent as { confirmation_token: string };
     const res = await c.callTool({ name: "publish_post", arguments: { project: "acme", slug: "hello", confirmation_token } });
     expect((res.structuredContent as { note: string }).note).toMatch(
-      /3 minutes[\s\S]*Pro\+[\s\S]*build "id:30", after_event_id 77[\s\S]*waiting_for_start[\s\S]*done only once/,
+      /starts right away[\s\S]*build "id:30", after_event_id 77[\s\S]*waiting_for_start[\s\S]*done only once/,
     );
   });
 });

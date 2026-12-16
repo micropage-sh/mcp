@@ -28,7 +28,6 @@ import {
 import { MicropageError } from "../client/errors.js";
 import { eq } from "../client/http.js";
 import { ProjectRef, resolveProject, type Project } from "../client/project-ref.js";
-import type { PlanTier } from "../client/tier.js";
 import type { ToolContext } from "../context.js";
 import { requireConfirm } from "../guards.js";
 import { reportProgress } from "../progress.js";
@@ -89,7 +88,7 @@ export const PublishBuildOutput = z.object({
   active_build_changed: z.boolean().describe("True when the named build was not the active build and was made active."),
   previous_active_build_id: z.number().nullable(),
   after_event_id: z.number().describe("Pass to get_deploy_status so it only reports events from this publish."),
-  plan_tier: z.enum(["free", "pro", "pro_plus"]).nullable(),
+  plan_tier: z.enum(["free", "pro", "pro_plus"]).nullable().describe("Always null: builds start right away on every plan. Use whoami for the plan."),
   eta_seconds: z.number().describe("Rough time until the site is live."),
   eta: z.string(),
   live_url: z.string().nullable(),
@@ -97,17 +96,7 @@ export const PublishBuildOutput = z.object({
 });
 export type PublishBuildResult = z.infer<typeof PublishBuildOutput>;
 
-function etaFor(tier: PlanTier | null): { eta_seconds: number; eta: string } {
-  if (tier === "pro_plus") {
-    return { eta_seconds: 15, eta: "Pro+ builds start right away; usually live in about 10 seconds." };
-  }
-  return {
-    eta_seconds: 195,
-    eta:
-      "Builds wait about 3 minutes in the queue on this plan (Pro+ skips the wait), then go live within seconds; " +
-      "expect the site in about 3 minutes.",
-  };
-}
+const PUBLISH_ETA = { eta_seconds: 15, eta: "Builds start right away; usually live in about 10 seconds." } as const;
 
 /**
  * publish-build answers 502 when the publisher webhook failed, saying whether
@@ -299,13 +288,6 @@ export async function runPublishBuild(
     throw await publishFailedError(ctx, project, target, activeChanged, err);
   }
 
-  let tier: PlanTier | null = null;
-  try {
-    tier = await ctx.tier.getPlanTier();
-  } catch {
-    // Only feeds the ETA.
-  }
-
   return {
     project_id: project.id,
     build: { id: target.id, number: target.number ?? null, previous_status: target.status },
@@ -313,8 +295,8 @@ export async function runPublishBuild(
     active_build_changed: activeChanged,
     previous_active_build_id: activeChanged ? project.active_build_id : null,
     after_event_id: afterEventId,
-    plan_tier: tier,
-    ...etaFor(tier),
+    plan_tier: null,
+    ...PUBLISH_ETA,
     live_url: project.live_url,
     next:
       `Publishing started; it is not live yet. Call get_deploy_status with build "id:${target.id}" and ` +
@@ -391,7 +373,7 @@ export const GetDeployStatusOutput = z.object({
     .boolean()
     .describe(
       "True when after_event_id was given but the deploy has not started yet: a site rebuild after a post change is " +
-        "queued (up to about 3 minutes unless the account is Pro+) and only then shows events.",
+        "queued and only shows events once it starts.",
     ),
   possibly_stuck: z
     .boolean()
@@ -418,27 +400,19 @@ export const MAX_SUPERSEDED_HOPS = 10;
 
 type SupersededEntry = GetDeployStatusResult["superseded"][number];
 
-/** Grace on top of the queue delay before a silent publish is called possibly stuck. */
+/** How long a publish may go without a deploy event before it is called possibly stuck. */
 export const STUCK_GRACE_MS = 5 * 60 * 1000;
-const QUEUE_DELAY_MS = 3 * 60 * 1000;
 
 /**
- * A build sitting in publishing with no deploy event for longer than the
- * queue delay plus STUCK_GRACE_MS: most likely the publisher webhook never
- * arrived, which nothing on the server retries.
+ * A build sitting in publishing with no deploy event for longer than
+ * STUCK_GRACE_MS: most likely the publisher webhook never arrived, which
+ * nothing on the server retries.
  */
 async function looksStuck(ctx: ToolContext, build: { id: number; updated_at: string | null }, nowMs: number): Promise<boolean> {
-  let tier: PlanTier | null = null;
-  try {
-    tier = await ctx.tier.getPlanTier();
-  } catch {
-    // Unknown plan: assume the queue delay applies.
-  }
-  const threshold = (tier === "pro_plus" ? 0 : QUEUE_DELAY_MS) + STUCK_GRACE_MS;
   const lastEventAt = await getLatestDeployEventAt(ctx.http, build.id).catch(() => null);
   const times = [build.updated_at, lastEventAt].map((t) => (t ? Date.parse(t) : Number.NaN)).filter((t) => !Number.isNaN(t));
   if (times.length === 0) return false;
-  return nowMs - Math.max(...times) > threshold;
+  return nowMs - Math.max(...times) > STUCK_GRACE_MS;
 }
 
 export async function runGetDeployStatus(
@@ -558,8 +532,8 @@ export async function runGetDeployStatus(
   } else if (poll.waiting_for_start) {
     next =
       `Waiting for the rebuild to start: build v${b.number ?? "?"} is ${b.status ?? "in an unknown state"} and no deploy ` +
-      "event has arrived since after_event_id. Site rebuilds are queued for up to about 3 minutes unless the account is " +
-      `Pro+, so this is expected at first. Nothing is live from this change yet. ${again}`;
+      "event has arrived since after_event_id. Site rebuilds are queued and usually start within seconds, so this is " +
+      `expected at first. Nothing is live from this change yet. ${again}`;
   } else if (!poll.done) {
     next = possiblyStuck
       ? `Build v${b.number ?? "?"} has been publishing with no deploy events for much longer than a deploy takes, so it is ` +
@@ -662,7 +636,7 @@ Defaults to the active build (the draft save_page just wrote); pass \`build\` wi
 
 Errors in the page source block publishing: a build whose source has error diagnostics is refused with PAGE_HAS_ERRORS (older builds named for a rollback included), listing the error lines; nothing is published. Fix them with check_page and save_page, then publish the new build. Warnings and hints never block.
 
-It returns at once with status publishing, after_event_id and an ETA (builds wait about 3 minutes in the queue unless the account is Pro+). Then call get_deploy_status with that build and after_event_id to follow it to the end. It does not save source; call save_page first.`,
+It returns at once with status publishing, after_event_id and an ETA (builds start right away and are usually live in about 10 seconds). Then call get_deploy_status with that build and after_event_id to follow it to the end. It does not save source; call save_page first.`,
       inputSchema: PublishBuildInput,
       outputSchema: PublishBuildOutput,
       annotations: OUT,
@@ -682,7 +656,7 @@ It returns at once with status publishing, after_event_id and an ETA (builds wai
       title: "Follow a micropage deploy",
       description: `Report the progress of a publish: the build status, the deploy events since after_event_id (queued, built, uploaded, domain wiring, completed or failed), whether it is done, and the live URL.
 
-Call it after publish_build or publish_post, passing the build and after_event_id they returned, and keep calling it with the returned after_event_id until done is true. With after_event_id, only a deploy event after it ends the wait: a site rebuild after a post change is queued (up to about 3 minutes unless the account is Pro+) and reports waiting_for_start until it begins. It waits up to wait_seconds (default ${DEFAULT_WAIT_SECONDS}, max ${MAX_WAIT_SECONDS}) per call, sending progress notifications meanwhile. possibly_stuck flags a publish with no events for far longer than a deploy takes. When a newer build of the project takes the deploy over (build.superseded), it follows that build and returns it as \`build\`; keep calling with that build from then on.
+Call it after publish_build or publish_post, passing the build and after_event_id they returned, and keep calling it with the returned after_event_id until done is true. With after_event_id, only a deploy event after it ends the wait: a site rebuild after a post change is queued and reports waiting_for_start until it begins. It waits up to wait_seconds (default ${DEFAULT_WAIT_SECONDS}, max ${MAX_WAIT_SECONDS}) per call, sending progress notifications meanwhile. possibly_stuck flags a publish with no events for far longer than a deploy takes. When a newer build of the project takes the deploy over (build.superseded), it follows that build and returns it as \`build\`; keep calling with that build from then on.
 
 When it reports success: ${DEPLOY_GOTCHAS} Read-only; it never starts or cancels a deploy.`,
       inputSchema: GetDeployStatusInput,

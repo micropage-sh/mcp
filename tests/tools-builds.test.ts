@@ -1157,15 +1157,16 @@ describe("publish_build", () => {
     expect(cq.get("order")).toBe("id.desc");
     expect(fake.calls[publishCall]!.body).toEqual({ buildId: 31, projectId: 7 });
     expect(callsTo(fake, "PATCH", "/rest/v1/projects")).toHaveLength(0);
+    expect(fake.calls.some((x) => path(x) === "/rest/v1/customers")).toBe(false);
 
     expect(res.structuredContent).toMatchObject({
       build: { id: 31, number: 5, previous_status: "draft" },
       status: "publishing",
       active_build_changed: false,
       after_event_id: 41,
-      plan_tier: "pro",
-      eta_seconds: 195,
-      eta: expect.stringMatching(/3 minutes[\s\S]*live within seconds/),
+      plan_tier: null,
+      eta_seconds: 15,
+      eta: expect.stringMatching(/right away[\s\S]*about 10 seconds/),
       live_url: "https://acme.micropage.live",
       next: expect.stringMatching(/get_deploy_status/),
     });
@@ -1194,7 +1195,7 @@ describe("publish_build", () => {
       previous_active_build_id: 31,
       after_event_id: 0,
       eta_seconds: 15,
-      eta: expect.stringMatching(/Pro\+[\s\S]*about 10 seconds/),
+      eta: expect.stringMatching(/right away[\s\S]*about 10 seconds/),
     });
   });
 
@@ -1330,7 +1331,7 @@ describe("get_deploy_status after a post change (publish_post's build_id + after
       succeeded: null,
       waiting_for_start: true,
       after_event_id: 41,
-      next: expect.stringMatching(/Waiting for the rebuild to start[\s\S]*3 minutes[\s\S]*Pro\+[\s\S]*after_event_id 41/),
+      next: expect.stringMatching(/Waiting for the rebuild to start[\s\S]*queued[\s\S]*after_event_id 41/),
     });
     expect((first.structuredContent as { next: string }).next).not.toMatch(/publish_build/);
 
@@ -1543,9 +1544,9 @@ describe("get_deploy_status across build.superseded", () => {
 });
 
 describe("get_deploy_status: stuck publishes and the wait cap", () => {
-  it("flags a build publishing with no events for longer than the queue delay plus 5 minutes", async () => {
+  it("flags a build publishing with no events for longer than 5 minutes", async () => {
     buildToolsClock.current = fakeClock();
-    const old = new Date(Date.now() - 9 * 60_000).toISOString();
+    const old = new Date(Date.now() - 6 * 60_000).toISOString();
     const b = backend({
       activeBuildId: 31,
       builds: [build({ id: 31, number: 5, status: "publishing", updated_at: old })],
@@ -1560,22 +1561,24 @@ describe("get_deploy_status: stuck publishes and the wait cap", () => {
     });
   });
 
-  it("does not flag a free/pro publish still inside the queue delay plus grace", async () => {
+  it("does not flag a publish still inside the 5-minute grace", async () => {
     buildToolsClock.current = fakeClock();
-    const recent = new Date(Date.now() - 6 * 60_000).toISOString();
+    const recent = new Date(Date.now() - 4 * 60_000).toISOString();
     const b = backend({ activeBuildId: 31, builds: [build({ id: 31, number: 5, status: "publishing", updated_at: recent })] });
     const c = await connect(serve(b));
     const res = await c.callTool({ name: "get_deploy_status", arguments: { project: UUID, after_event_id: 0, wait_seconds: 0 } });
     expect(res.structuredContent).toMatchObject({ done: false, possibly_stuck: false, next: expect.stringMatching(/Still publishing/) });
   });
 
-  it("uses a shorter threshold on Pro+, which has no queue delay", async () => {
+  it.each(["free", "pro", "pro_plus"] as const)("uses the same threshold on every plan (%s), without a plan lookup", async (tier) => {
     buildToolsClock.current = fakeClock();
     const recent = new Date(Date.now() - 6 * 60_000).toISOString();
-    const b = backend({ tier: "pro_plus", activeBuildId: 31, builds: [build({ id: 31, number: 5, status: "publishing", updated_at: recent })] });
-    const c = await connect(serve(b));
+    const b = backend({ tier, activeBuildId: 31, builds: [build({ id: 31, number: 5, status: "publishing", updated_at: recent })] });
+    const fake = serve(b);
+    const c = await connect(fake);
     const res = await c.callTool({ name: "get_deploy_status", arguments: { project: UUID, after_event_id: 0, wait_seconds: 0 } });
     expect(res.structuredContent).toMatchObject({ possibly_stuck: true });
+    expect(fake.calls.some((x) => path(x) === "/rest/v1/customers")).toBe(false);
   });
 
   it("caps wait_seconds at 45 and stays inside it", async () => {

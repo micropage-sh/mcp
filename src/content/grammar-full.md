@@ -114,7 +114,7 @@ Images and file links: `<- filename` resolves a file uploaded to the project (no
 - Do not emit React, Tailwind class soup, or custom components.
 - `micropage push` and `micropage publish` refuse, before uploading, when the page changed remotely (editor, MCP, another machine) since the folder last synced (`.micropage/page-sync.json`) and differs from the local files. The server checks again as it saves, so a save landing mid-push is refused too ("Not pushed: the page changed remotely during this push"); run the command again. Run `micropage projects pull` to take the remote version, or pass `--force` to overwrite it; don't force without the user's OK. `projects deploy` (CI) is not checked: https://docs.micropage.sh/docs/cli/builds-and-publish/#remote-changes
 - MCP: pass the `page_revision` from `get_page_source` to `save_page` as `revision`. If the page changed since that read (editor, CLI, another session), the save is refused with `PAGE_REVISION_CONFLICT` and nothing is saved; call `get_page_source` again, merge your edit into the current source, and save with the new revision: https://docs.micropage.sh/docs/mcp/tools/#page-revision
-- After edits, the human publishes from the web app (Publish) or `micropage publish` (Pro CLI). Agents connected through the Micropage MCP server (`@micropage-sh/mcp`, Pro) save drafts with `save_page` and call `publish_build` only when the user asks: https://docs.micropage.sh/docs/mcp/overview/
+- After edits, the human publishes from the web app (Publish) or `micropage publish`. Agents connected through the Micropage MCP server (`@micropage-sh/mcp`) save drafts with `save_page` and call `publish_build` only when the user asks: https://docs.micropage.sh/docs/mcp/overview/
 
 ## Minimal example
 
@@ -144,9 +144,9 @@ submit: Get early access
 
 Prices are in USD and exclude VAT/sales tax; Paddle (merchant of record) adds tax for the buyer's country at checkout. Form submission limits are per project, per calendar month (UTC); spam-flagged submissions don't count.
 
-- Free: 1 project, starter AI credits, 100 submissions per project per month, `*.micropage.live` host, badge
-- Pro ($6/mo or $49/yr): custom domain, newsletter sending (optionally from your own sending domain), CLI, MCP server, zip export, CSV, daily submission digest, no badge, 5 projects, 1,000 submissions per project per month
-- Pro+ ($12/mo or $98/yr): everything in Pro, plus webhooks, instant email per submission, CI deploy tokens, priority builds, 20 projects, 10,000 submissions per project per month
+- Free: 1 project, starter AI credits, CLI, MCP server, 100 submissions per project per month, `*.micropage.live` host, badge
+- Pro ($6/mo or $49/yr): custom domain, newsletter sending (optionally from your own sending domain), zip export, CSV, daily submission digest, no badge, 5 projects, 1,000 submissions per project per month
+- Pro+ ($12/mo or $98/yr): everything in Pro, plus webhooks, instant email per submission, CI deploy tokens, builds go first when the queue is busy, 20 projects, 10,000 submissions per project per month
 
 ---
 
@@ -230,7 +230,7 @@ Publishing
 
 Web app: click Publish in the editor toolbar. Save only stores a draft.
 
-CLI (Pro and Pro+):
+CLI:
 
 ```
 micropage publish

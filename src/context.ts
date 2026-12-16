@@ -49,7 +49,7 @@ export interface ServerDeps {
   config: MicropageConfig;
   auth: AuthProvider;
   http: Http;
-  /** Paid-plan gate with its 5-minute per-user plan_tier cache; call through gateTool() in tools. */
+  /** plan_tier lookup with its 5-minute per-user cache, for reporting; it gates nothing. */
   tier: PlanGate;
   permissions: Permissions;
   /** Signs preview_post_send tokens; its key decides which servers accept them. */

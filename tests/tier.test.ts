@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MicropageError } from "../src/client/errors.js";
-import { PLAN_CACHE_MAX_USERS, PLAN_CACHE_TTL_MS, PlanGate, PlanTierCache, PRICING_URL } from "../src/client/tier.js";
-import { REMOTE_DEPLOY_TOKEN_HINTS, REMOTE_OAUTH_HINTS } from "../src/hints.js";
+import { PLAN_CACHE_MAX_USERS, PLAN_CACHE_TTL_MS, PlanGate, PlanTierCache } from "../src/client/tier.js";
 import { FakeAuth, createFakeFetch, makeHttp } from "./helpers/fake-fetch.js";
 import { tokenFor } from "./helpers/session.js";
 
@@ -27,59 +25,38 @@ describe("PlanGate", () => {
     const clock = { now: 1_000_000 };
     const fake = createFakeFetch({ body: [{ plan_tier: "pro" }] }, { body: [{ plan_tier: "free" }] });
     const g = gate(fake, clock);
-    await g.requirePaidPlan();
+    expect(await g.getPlanTier()).toBe("pro");
     clock.now += PLAN_CACHE_TTL_MS - 1;
-    await g.requirePaidPlan();
+    expect(await g.getPlanTier()).toBe("pro");
     expect(fake.calls).toHaveLength(1);
 
     clock.now += 2;
-    await expect(g.requirePaidPlan()).rejects.toMatchObject({ code: "PLAN_REQUIRED" });
+    expect(await g.getPlanTier()).toBe("free");
     expect(fake.calls).toHaveLength(2);
   });
 
-  it("refuses the free plan with the upgrade message", async () => {
-    const fake = createFakeFetch({ body: [{ plan_tier: "free" }] });
-    const err = (await gate(fake).requirePaidPlan().catch((e: unknown) => e)) as MicropageError;
-    expect(err).toBeInstanceOf(MicropageError);
-    expect(err.code).toBe("PLAN_REQUIRED");
-    expect(err.message).toContain(PRICING_URL);
-    expect(err.message).toMatch(/paid plans only/);
-  });
-
-  it.each([
-    ["OAuth", REMOTE_OAUTH_HINTS],
-    ["deploy token", REMOTE_DEPLOY_TOKEN_HINTS],
-  ])("refuses the free plan without an upgrade pitch on a hosted connection (%s wording)", async (_mode, hints) => {
-    const auth = new FakeAuth([TOKEN]);
-    const g = new PlanGate({ http: makeHttp(createFakeFetch({ body: [{ plan_tier: "free" }] }), auth), auth, hints });
-    const err = (await g.requirePaidPlan().catch((e: unknown) => e)) as MicropageError;
-    expect(err.code).toBe("PLAN_REQUIRED");
-    expect(err.message).toBe("This micropage account's plan doesn't include the MCP server (it needs the Pro plan). Nothing was changed.");
-    expect(err.message).toBe(hints.planRequired);
-  });
-
   it("treats a missing customer row as free", async () => {
-    await expect(gate(createFakeFetch({ body: [] })).requirePaidPlan()).rejects.toMatchObject({ code: "PLAN_REQUIRED" });
+    expect(await gate(createFakeFetch({ body: [] })).getPlanTier()).toBe("free");
   });
 
-  it("lets pro_plus through", async () => {
-    await expect(gate(createFakeFetch({ body: [{ plan_tier: "pro_plus" }] })).requirePaidPlan()).resolves.toBeUndefined();
+  it("reads pro_plus", async () => {
+    expect(await gate(createFakeFetch({ body: [{ plan_tier: "pro_plus" }] })).getPlanTier()).toBe("pro_plus");
   });
 
   it("does not cache a failed lookup as free", async () => {
     const fake = createFakeFetch({ status: 500, body: { message: "boom" } }, { body: [{ plan_tier: "pro" }] });
     const g = gate(fake);
-    await expect(g.requirePaidPlan()).rejects.toMatchObject({ code: "HTTP" });
-    await expect(g.requirePaidPlan()).resolves.toBeUndefined();
+    await expect(g.getPlanTier()).rejects.toMatchObject({ code: "HTTP" });
+    expect(await g.getPlanTier()).toBe("pro");
   });
 
   it("does not reuse one user's cached tier for another", async () => {
     const auth = new FakeAuth([tokenFor("user-1", 3600), tokenFor("user-2", 3600)]);
     const fake = createFakeFetch({ body: [{ plan_tier: "pro" }] }, { body: [{ plan_tier: "free" }] });
     const g = gate(fake, { now: 1 }, auth);
-    await g.requirePaidPlan();
+    expect(await g.getPlanTier()).toBe("pro");
     await auth.getAccessToken({ forceRefresh: true }); // the session now belongs to user-2
-    await expect(g.requirePaidPlan()).rejects.toMatchObject({ code: "PLAN_REQUIRED" });
+    expect(await g.getPlanTier()).toBe("free");
   });
 
   it("keeps one cache entry per user, so alternating users do not evict each other", async () => {
@@ -130,10 +107,4 @@ describe("PlanGate", () => {
     expect(cache.get("u10", 560, ttl)).toBeNull();
   });
 
-  it("skips the lookup in deploy-token mode (deploy tokens are Pro+ only)", async () => {
-    const fake = createFakeFetch();
-    const auth = new FakeAuth([TOKEN], { mode: "deploy_token", pinnedProjectUuid: "x" });
-    await expect(gate(fake, { now: 1 }, auth).requirePaidPlan()).resolves.toBeUndefined();
-    expect(fake.calls).toHaveLength(0);
-  });
 });

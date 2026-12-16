@@ -53,7 +53,7 @@ The stdio server picks its credentials at startup (`createAuthProvider` in
 `src/node/deps.ts`):
 
 - **CLI session** (default): reads `config.json` from `MICROPAGE_CONFIG_DIR`,
-  or `~/.micropage` like the CLI. Run `micropage login` (Pro or Pro+) first.
+  or `~/.micropage` like the CLI. Run `micropage login` first.
   The file is re-read on each call, so logging in after the server started
   works without a restart; until then calls fail with `NOT_LOGGED_IN`.
 - **Deploy token**: set both `MICROPAGE_DEPLOY_TOKEN` and

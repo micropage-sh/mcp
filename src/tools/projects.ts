@@ -386,7 +386,7 @@ export async function runCreateProject(
       throw new MicropageError(
         "PROJECT_LIMIT",
         "micropage refused to create another project, most likely because the account is at its plan's project " +
-          `limit (Pro: 5, Pro+: 20). ${ctx.hints.projectLimitAdvice} Nothing was created.`,
+          `limit (Free: 1, Pro: 5, Pro+: 20). ${ctx.hints.projectLimitAdvice} Nothing was created.`,
         { ...(err.status === undefined ? {} : { status: err.status }), data: err.data, cause: err },
       );
     }
@@ -768,7 +768,7 @@ Read-only; it does not show what is live (get_project tells you which build is d
       title: "Create a micropage project",
       description: `Create a new, empty micropage project in the signed-in account and return it together with a complete starter .page file (one of the bundled examples) to adapt.
 
-Use it when the user wants a new site. Each call creates another project and counts against the plan's project limit (Pro: 5, Pro+: 20), so check list_projects first when the user may mean an existing site. Nothing is published: write the page, call save_page, and publish only on request.
+Use it when the user wants a new site. Each call creates another project and counts against the plan's project limit (Free: 1, Pro: 5, Pro+: 20), so check list_projects first when the user may mean an existing site. Nothing is published: write the page, call save_page, and publish only on request.
 
 It does not write local files (it is not \`micropage projects create\`) and cannot set a custom domain; that is done in the editor.`,
       inputSchema: CreateProjectInput,

@@ -6,7 +6,7 @@ MCP server for [micropage.sh](https://micropage.sh). It lets an AI assistant (Cl
 
 ## Install
 
-The server needs Node.js 20 or later and a Pro or Pro+ account. It uses the session from the [micropage CLI](https://www.npmjs.com/package/micropage):
+The server needs Node.js 20 or later and a micropage account (any plan). It uses the session from the [micropage CLI](https://www.npmjs.com/package/micropage):
 
 ```sh
 npm install -g @micropage-sh/cli

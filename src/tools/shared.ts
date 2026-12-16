@@ -7,12 +7,12 @@ import { assertDeployTokenAllows } from "../guards.js";
 
 /**
  * Every tool handler except whoami calls this first, before any other
- * network call: the deploy-token tool allowlist, then the paid-plan gate
- * (cached 5 min; skipped in deploy-token mode, since only Pro+ can mint one).
+ * network call: the deploy-token tool allowlist. There is no plan check here;
+ * the server enforces each feature's plan limit and its refusals surface as
+ * PLAN_REQUIRED.
  */
-export async function gateTool(ctx: Pick<ToolContext, "auth" | "tier" | "hints">, tool: string): Promise<void> {
+export async function gateTool(ctx: Pick<ToolContext, "auth" | "hints">, tool: string): Promise<void> {
   assertDeployTokenAllows(ctx.auth, tool, undefined, ctx.hints.deployTokenElsewhere);
-  await ctx.tier.requirePaidPlan();
 }
 
 /** A result carrying structuredContent plus the same data as text for hosts that only read content. */

@@ -112,7 +112,7 @@ describe("whoami", () => {
       name: "Ann",
       plan_tier: "free",
       paid_plan: false,
-      note: expect.stringMatching(/micropage\.sh\/pricing/),
+      note: null,
     });
   });
 
@@ -144,7 +144,6 @@ describe("list_projects", () => {
   it("lists projects with live URL and active build", async () => {
     await loginAs("pro");
     const fake = createFakeFetch(
-      { body: [{ plan_tier: "pro" }] },
       {
         body: [
           { id: 8, uuid: OTHER, name: "Shop", domain: "shop", custom_domain: "www.shop.com", active_build_id: null, status: "active", created_at: null },
@@ -169,17 +168,19 @@ describe("list_projects", () => {
         },
       ],
     });
-    expect(new URL(fake.calls[2]!.url).searchParams.get("id")).toBe("in.(30)");
+    expect(new URL(fake.calls[1]!.url).searchParams.get("id")).toBe("in.(30)");
   });
 
-  it("refuses a free account with the upgrade message before listing anything", async () => {
+  it("lists a free account's projects without a plan lookup", async () => {
     await loginAs("free");
-    const fake = createFakeFetch({ body: [{ plan_tier: "free" }] });
+    const fake = createFakeFetch({
+      body: [{ id: 7, uuid: UUID, name: "Acme", domain: "acme", custom_domain: null, active_build_id: null, status: "active", created_at: null }],
+    });
     const c = await connect(fake);
     const res = await c.callTool({ name: "list_projects", arguments: {} });
-    expect(res.isError).toBe(true);
-    expect(JSON.stringify(res.content)).toMatch(/micropage\.sh\/pricing/);
-    expect(fake.calls).toHaveLength(1);
+    expect(res.isError).toBeFalsy();
+    expect(res.structuredContent).toMatchObject({ count: 1, projects: [{ uuid: UUID, active_build: null }] });
+    expect(fake.calls.map((x) => new URL(x.url).pathname)).toEqual(["/rest/v1/projects"]);
   });
 
   it("is not available under a deploy token", async () => {
@@ -195,7 +196,7 @@ describe("list_projects", () => {
 describe("get_project", () => {
   it("returns active, latest and deployed builds, the failure reason and custom-domain status", async () => {
     await loginAs("pro");
-    const fake = createFakeFetch({ body: [{ plan_tier: "pro" }] }, {
+    const fake = createFakeFetch({
       body: [{ id: 7, uuid: UUID, name: "Acme", domain: "acme", custom_domain: "www.acme.com", active_build_id: 31, status: "active", created_at: null }],
     });
     const builds = (call: RecordedCall) => {

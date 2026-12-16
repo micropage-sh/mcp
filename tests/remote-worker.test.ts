@@ -462,18 +462,17 @@ describe("serving", () => {
     expect(DENIED_HOSTS.exact).toContain("build-compiler.micropage.sh");
   });
 
-  it("gives a free-plan user a plan error from the tool, not an HTTP refusal", async () => {
+  it("lets a free-plan user use the tools, with no plan note from whoami", async () => {
     backend.planTier = "free";
     const c = await connect(oauthToken("user-a"));
-    const res = await c.callTool({ name: "list_projects", arguments: {} });
-    expect(res.isError).toBe(true);
-    expect(text(res)).toContain(REMOTE_OAUTH_HINTS.planRequired);
-    expect(text(res)).not.toMatch(/upgrade|pricing/i);
-    expect(logs.some((l) => (JSON.parse(l) as { error_code?: string }).error_code === "PLAN_REQUIRED")).toBe(true);
+    const res = await c.callTool({ name: "list_posts", arguments: { project: UUID } });
+    expect(res.isError, text(res)).toBeFalsy();
+    expect(calls.some((x) => new URL(x.url).pathname === "/rest/v1/customers")).toBe(false);
+    expect(logs.some((l) => (JSON.parse(l) as { error_code?: string }).error_code === "PLAN_REQUIRED")).toBe(false);
 
     const who = await c.callTool({ name: "whoami", arguments: {} });
     expect(who.isError).toBeFalsy();
-    expect((who.structuredContent as { note: string | null }).note).toBe(REMOTE_OAUTH_HINTS.planRequiredNote);
+    expect(who.structuredContent).toMatchObject({ plan_tier: "free", paid_plan: false, note: null });
     expect(text(who)).not.toMatch(/upgrade|pricing/i);
   });
 
@@ -857,7 +856,7 @@ describe("hosted plan refusals state the fact without an upgrade pitch", () => {
   it("the remote plan wording itself names no upgrade or pricing page, in both modes", () => {
     for (const hints of [REMOTE_OAUTH_HINTS, REMOTE_DEPLOY_TOKEN_HINTS]) {
       expect(hints.upgradeLinks).toBe(false);
-      for (const s of [hints.planRequired, hints.planRequiredNote, hints.sendLimitAdvice, hints.quotaAdvice, hints.projectLimitAdvice]) noPitch(s);
+      for (const s of [hints.sendLimitAdvice, hints.quotaAdvice, hints.projectLimitAdvice]) noPitch(s);
     }
   });
 

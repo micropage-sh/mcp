@@ -19,7 +19,10 @@ export const WhoamiOutput = z.object({
   email: z.string().nullable(),
   name: z.string().nullable(),
   plan_tier: z.enum(["free", "pro", "pro_plus"]).nullable().describe("Null when it could not be read."),
-  paid_plan: z.boolean().nullable().describe("Every tool except whoami and get_markup_reference needs a paid plan."),
+  paid_plan: z
+    .boolean()
+    .nullable()
+    .describe("True on Pro or Pro+. Every tool is available on every plan; some actions (newsletter sending, more projects, deploy tokens) need a paid plan."),
   subscription: z
     .object({
       status: z.string().nullable(),
@@ -100,7 +103,7 @@ export async function runWhoami(ctx: ToolContext): Promise<WhoamiResult> {
   try {
     tier = await ctx.tier.getPlanTier();
   } catch {
-    // Reported as null; the gate in other tools will surface the real error.
+    // Reported as null; a lookup failure here should not fail whoami.
   }
 
   let subscription: SubscriptionRow | null = null;
@@ -127,7 +130,7 @@ export async function runWhoami(ctx: ToolContext): Promise<WhoamiResult> {
     plan_tier: tier,
     paid_plan: ctx.auth.mode === "deploy_token" ? true : paid,
     subscription,
-    note: paid === false && ctx.auth.mode !== "deploy_token" ? ctx.hints.planRequiredNote : null,
+    note: null,
   };
 }
 
