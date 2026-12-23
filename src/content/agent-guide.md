@@ -14,6 +14,7 @@ This project was created with the Micropage CLI and is designed to be friendly t
   - `mobile-app-landing.page` — mobile app landing template (PocketTrack) with app-style hero, feature bullets, and platform download buttons.
   - `components-hero-variants.page` — multiple hero section variants (single CTA, image + copy, centered hero).
   - `components-pricing-and-forms.page` — pricing table (three tiers) and a richer contact/quote form, including an `img: <- pricing-cards` example.
+  - `components-gallery.page` — photo galleries: a grid with captions and a linked photo, and a carousel. It uses keyword stock photos (`<- kitchen`); replace them with your own files in `assets/` (`<- kitchen.jpg`).
 - `assets/logo.svg` and `assets/favicon.svg` — default logo and favicon for new projects (uploaded on push). `.page` files reference the stored filename: `logo: <- logo.svg` / `favicon: <- favicon.svg`.
 - `posts/` — post files (blog/newsletter content), one Markdown file per post. See "Posts" below.
 
@@ -50,15 +51,17 @@ Commands:
 
 ## The `.page` grammar (closed vocabulary)
 
-Micropage is a line-oriented markup with a small, fixed set of tags — one element per line, no nesting, no inventing names. The whole grammar is roughly:
+Micropage is a line-oriented markup with a small, fixed set of tags — one element per line, no inventing names, and no nesting except the lines indented by 2 spaces under `gallery:` and `media:`. The whole grammar is roughly:
 
 - File shape: a `[site]` block (title, description, logo, favicon, lang, colors, theme_color, og_image, and identity keys type, profiles, email, alternate_name, founded, legal_name, plus forms_endpoint: the forms endpoint used only in downloaded copies), optional `[nav]` and `[footer]`, then one or more page blocks like `[Home -> /]` / `[About -> /about]`.
 - Sections inside a page: `/// hero`, `/// section`, and (rarely) `/// html`. Both `/// hero` and `/// section` take optional `align:center` and `bg:primary|secondary|muted|success|info`.
-- Elements (~30 legal tags): `h1:`–`h5:`, `p:` (rest of line is literal), `small:`, `icon: bi bi-name`, `img: <- filename`, `button:`, `btn-secondary:`, `btn-outline:`, `link:`, `col:`, and form tags `form:`, `input:` (trailing `*` = required), `text:`, `textarea:`, `select: Label [A, B]`, `checkboxes:`, `radios:`, `submit:`.
+- Elements (~30 legal tags): `h1:`–`h5:`, `p:` (rest of line is literal), `small:`, `icon: bi bi-name`, `img: <- filename`, `gallery:`, `media:`, `button:`, `btn-secondary:`, `btn-outline:`, `link:`, `col:`, and form tags `form:`, `input:` (trailing `*` = required), `text:`, `textarea:`, `select: Label [A, B]`, `checkboxes:`, `radios:`, `submit:`.
 - Lists: `- item` (unordered) or `1. item` (ordered), one item per line; a blank line or switching `-`/`1.` starts a new list; no nesting. Use `p:` for a paragraph that starts with `- ` or `2024. `.
 - Tables: optional `table: Caption`, then `| A | B |` rows; the first row is the header, the `|---|` separator is optional, `\|` is a literal pipe.
 - Languages: in a page's `meta:`, `lang: ro` sets the page language and `translation: en -> /about` (repeatable) links translated versions. Put each language in a folder (`[Acasă -> /ro]`); nav and footer are shared.
 - Images use the `<- filename` convention (e.g. `img: <- product-dashboard`); the file must be uploaded to the project. Don't hardcode random remote URLs unless asked.
+- Describe every image before `<-` (`img: Oak kitchen <- kitchen.jpg`); those words are its alt text. `caption: Text` before `<-` adds visible text under the image.
+- Galleries: `gallery:` (or `gallery: grid cols:3 aspect:4x3`, `gallery: carousel`), then one `img:` line per photo, indented by 2 spaces, with no blank lines between them. Only `img:` lines belong inside. A photo with `-> url` is a link; the others open in a full-screen viewer. Put the photo files directly in `assets/`, not in a subfolder; `micropage push` uploads them.
 - Colors and typography come from the `[site]` block, not from inline styles.
 - Structured data (JSON-LD for the site's Organization or Person, WebSite, and blog posts) is generated from `[site]`; `profiles:` takes the comma-separated account URLs (an X link sets `twitter:site`; `twitter_handle:` is gone). A `<script type="application/ld+json">` in a page's `/// html` block or html element turns off the generated JSON-LD on that page (in `[footer]`, on every page), so don't add one unless you mean to write all of it, and then reuse `{site url}/#organization` (or `#person`) as the identity `@id`. See https://docs.micropage.sh/docs/concepts/seo.
 

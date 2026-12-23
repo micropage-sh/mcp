@@ -793,7 +793,7 @@ The draft is saved even when the source has errors, but errors block publishing:
 
 Pass the page_revision from get_page_source as \`revision\`: if the page changed since that read (in the editor, the CLI or another session), the save is refused with PAGE_REVISION_CONFLICT and nothing is written; re-read it, merge, and save again.
 
-Images are not uploaded here: call upload_asset first, then reference the file with \`img: <- filename\`. Call get_markup_reference before writing markup you are unsure of, and check_page to see diagnostics without saving. Saving also registers the source's forms on the project.`,
+Images are not uploaded here: call upload_asset first, then reference the file with \`img: <- filename\` (for a photo gallery, upload every photo, then list them as indented \`img:\` lines under \`gallery:\`). Call get_markup_reference before writing markup you are unsure of, and check_page to see diagnostics without saving. Saving also registers the source's forms on the project.`,
       inputSchema: SavePageInput,
       outputSchema: SavePageOutput,
       // Overwrites the active draft (or failed build) in place.

@@ -1,0 +1,32 @@
+[site]
+title: Photo Galleries
+description: Grid and carousel gallery patterns for reuse
+logo: <- logo.svg
+favicon: <- favicon.svg
+
+[nav]
+Home -> /
+
+[Home -> /]
+
+/// section
+h2: Grid gallery with captions
+p: Select a photo to open it full screen. The last photo is a link instead.
+
+gallery: grid cols:3 aspect:4x3
+  img: Kitchen with oak worktops and white units caption: Kitchen refit, finished in May <- kitchen
+  img: Bathroom with a walk-in shower caption: Bathroom, two weeks of work <- bathroom
+  img: Loft bedroom with two roof windows caption: Loft conversion <- loft
+  img: Brick garden wall with a wooden gate <- garden wall
+  img: Slate roof after the repair <- roof
+  img: Home page of the Harbor Cafe website caption: Visit Harbor Cafe <- cafe -> https://example.com
+
+/// section
+h2: Carousel
+p: A sideways strip with previous and next buttons.
+
+gallery: carousel
+  img: Double room with a garden view <- hotel room
+  img: Twin room under the roof <- attic bedroom
+  img: Breakfast table by the window <- breakfast
+  img: Terrace with chairs at sunset <- terrace

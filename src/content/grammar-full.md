@@ -30,7 +30,7 @@ One project can contain one or more `.page` files. A typical file:
 
 ## Grammar (closed vocabulary)
 
-Emit one element per line. Do not nest tags. Do not invent element names. Do not use inline colors.
+Emit one element per line. Do not nest tags, with two exceptions, both indented by 2 spaces: the `img:` lines under `gallery:`, and the figure, text and `action:` lines under `media:` (https://docs.micropage.sh/docs/advanced/media-object/). Do not invent element names. Do not use inline colors.
 
 Site keys (non-exhaustive): title, description, logo, favicon, lang, keywords, theme_color, og_image, og_type, type, profiles, email, alternate_name, founded, legal_name, forms_endpoint
 
@@ -62,6 +62,8 @@ Elements:
 - `table: Caption` (optional) then `| A | B |` rows — first row is the header; `|---|` separator optional; plain-text cells; `\|` is a literal pipe
 - `icon: bi bi-name` (Bootstrap Icons)
 - `img: Description <- filename.png` (the words before `<-` become the alt text), `img: alt: text <- filename.png` (explicit, wins if both are present) or `img: alt: "" <- filename.png` (decorative, empty alt). `img: <- filename.png` and a bare `alt:` also give an empty alt but are reported as missing alt text
+- `img: Description caption: Text <- filename.png` — `caption:` goes before `<-` and shows visible text under the image; it is not the alt text, cannot contain `<-` or `->`, and has no effect inside `media:`
+- `gallery:` then one `img:` line per photo, indented by 2 spaces — see Galleries below
 - `button: Label -> url`
 - `btn-secondary: Label -> url`
 - `btn-outline: Label -> url`
@@ -98,6 +100,25 @@ Autofill hints are only for the visitor's own details: add `type:text` when a ma
 Form confirmation: without `success:`, a form shows `Thank you. Your message was sent.` and a newsletter form shows `Thank you. You're subscribed.` (and no Submit again button). `newsletter:` in markup only chooses the wording — subscriber capture is enabled per form in the web app, never from markup.
 
 Downloaded sites: a build download (Pro zip, web app or `micropage builds download`) holds `site/` (upload only this), `private-data/` (submissions.csv, subscribers.csv; personal data, never upload; CLI `--no-data` leaves it out) and README.txt. Forms in a download never send to Micropage: with `forms_endpoint: https://...` in `[site]` they POST urlencoded to that address (https only; http only for localhost/127.0.0.1; otherwise ignored with warning `invalid-forms-endpoint`), without it they show "This form isn't connected to a form service yet." The live site is unaffected. Guide: https://docs.micropage.sh/docs/guides/self-host-forms/
+
+Galleries:
+
+```
+gallery: grid cols:3 aspect:4x3
+  img: Kitchen after the refit caption: Finished in May <- kitchen.jpg
+  img: New bathroom <- bath.jpg
+  img: Our site for Harbor Cafe <- harbor.png -> https://example.com
+```
+
+- Works in sections, columns, hero and footer. A blank line, or a line that is not indented deeper than `gallery:`, ends it. Only `img:` lines belong inside; any other indented line is dropped with warning `gallery-child`. A gallery with no photos gets `gallery-empty`.
+- Styles: `grid` (default) shows tiles; `carousel` is a sideways strip with previous and next buttons. In both, selecting a photo opens it in a full-screen viewer. There is no autoplay and no other style.
+- The `gallery:` line holds only the style and options, with the style first (`gallery: grid cols:3`). Other words on that line are shown as text or left out, with a warning. Put a heading above the gallery for a title.
+- After `media:` in an indented column, leave a blank line before `gallery:`.
+- Options on the `gallery:` line: `cols:2|3|4` (grid only; without it, as many columns as the width allows) and `aspect:4x3` (tile shape, default `4x3`). An unknown style or a bad value gets `gallery-option` and falls back to the default.
+- Give every photo alt text before `<-`; `missing-alt` applies per photo. `caption:` is optional and shows under the tile and in the viewer.
+- A photo with `-> url` links to that URL and does not open the viewer.
+- A photo's own `width:`, `height:` and `aspect:` are ignored inside a gallery.
+- Upload the photos first: `assets/` (top level only) with the CLI, `upload_asset` per photo with MCP, the Files tab in the web app. At most 150 images per page and 500 per site. Originals are not downscaled, so upload reasonably sized photos.
 
 Images and file links: `<- filename` resolves a file uploaded to the project (not a URL on `link:`; never combine `<-` and `->` on a link). Do not hardcode random remote URLs unless asked.
 
@@ -218,6 +239,16 @@ img: <- hero.png
 Upload the file in the Files tab, then reference it by its exact filename. Filenames are case-sensitive. With the CLI, anything in the project's `assets/` folder is uploaded on push.
 
 The words before `<-` become the alt text: `img: Our team at the meetup <- team.jpg`. For a decorative image, write `img: alt: "" <- divider.png`. With nothing before `<-`, the alt is empty and the CLI and MCP server report a missing-alt warning.
+
+To show text under an image, add `caption:` before `<-`: `img: Kitchen with oak worktops caption: Finished in May <- kitchen.jpg`.
+
+For a set of photos, put `img:` lines indented by 2 spaces under `gallery:`:
+
+```
+gallery:
+  img: Kitchen with oak worktops <- kitchen.jpg
+  img: Bathroom with a walk-in shower <- bath.jpg
+```
 
 Two other forms exist, mostly for a first draft:
 
