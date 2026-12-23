@@ -114,7 +114,7 @@ gallery: grid cols:3 aspect:4x3
 - Styles: `grid` (default) shows tiles; `carousel` is a sideways strip with previous and next buttons. In both, selecting a photo opens it in a full-screen viewer. There is no autoplay and no other style.
 - The `gallery:` line holds only the style and options, with the style first (`gallery: grid cols:3`). Other words on that line are shown as text or left out, with a warning. Put a heading above the gallery for a title.
 - After `media:` in an indented column, leave a blank line before `gallery:`.
-- Options on the `gallery:` line: `cols:2|3|4` (grid only; without it, as many columns as the width allows) and `aspect:4x3` (tile shape, default `4x3`). An unknown style or a bad value gets `gallery-option` and falls back to the default.
+- Options on the `gallery:` line: `cols:2|3|4` (grid only; the most columns shown, default 3; narrow screens show fewer) and `aspect:4x3` (tile shape, default `4x3`). An unknown style or a bad value gets `gallery-option` and falls back to the default.
 - Give every photo alt text before `<-`; `missing-alt` applies per photo. `caption:` is optional and shows under the tile and in the viewer.
 - A photo with `-> url` links to that URL and does not open the viewer.
 - A photo's own `width:`, `height:` and `aspect:` are ignored inside a gallery.
